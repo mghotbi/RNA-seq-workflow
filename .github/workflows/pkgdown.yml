@@ -1,17 +1,8 @@
-name: Render workflow and publish to Pages
+name: Build pkgdown site and publish to Pages
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'analysis/**'
-      - 'assets/**'
-      - 'R/**'
-      - 'index.html'
-      - 'install/dependencies.R'
-      - '.github/workflows/render.yml'
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -24,12 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # -------------------------------------------------------------------------
-  # Render inside the Bioconductor container: every system library DESeq2,
-  # Gviz and RUVSeq need is already there, so no apt juggling.
-  # Pin the tag to the Bioconductor release you develop against.
-  # -------------------------------------------------------------------------
-  render:
+  pkgdown:
     runs-on: ubuntu-latest
     container:
       image: bioconductor/bioconductor_docker:RELEASE_3_20
@@ -41,17 +27,25 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /usr/local/lib/R/site-library
-          key: ${{ runner.os }}-bioc-${{ hashFiles('install/dependencies.R') }}
+          key: ${{ runner.os }}-bioc-${{ hashFiles('DESCRIPTION', 'install/dependencies.R') }}
           restore-keys: ${{ runner.os }}-bioc-
 
       - name: Install dependencies
-        run: Rscript install/dependencies.R
+        run: |
+          Rscript install/dependencies.R
+          Rscript -e 'install.packages(c("pkgdown", "roxygen2", "remotes"), repos = "https://cloud.r-project.org")'
+          Rscript -e 'remotes::install_deps(dependencies = TRUE, upgrade = "never")'
 
       - name: Unit tests
         run: Rscript tests/test-helpers.R
 
-      - name: Render
-        run: make docs
+      - name: Document and install
+        run: |
+          Rscript -e 'roxygen2::roxygenise()'
+          R CMD INSTALL --no-multiarch --with-keep.source .
+
+      - name: Build site
+        run: Rscript -e 'pkgdown::build_site(preview = FALSE, new_process = FALSE)'
 
       - name: Upload site
         uses: actions/upload-artifact@v4
@@ -61,13 +55,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # -------------------------------------------------------------------------
-  # Deploy on the runner rather than in the container: the Pages actions
-  # expect the host toolchain.
-  # -------------------------------------------------------------------------
   deploy:
-    needs: render
-    if: github.event_name != 'pull_request'
+    needs: pkgdown
+    if: >-
+      github.event_name != 'pull_request' &&
+      github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
     environment:
       name: github-pages
