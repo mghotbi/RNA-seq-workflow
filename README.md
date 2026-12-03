@@ -4,7 +4,7 @@ A reproducible gene-level RNA-seq workflow: raw FASTQ → salmon → tximeta →
 DESeq2 → annotated results and figures. Clone it and run it, or publish it as
 a page on GitHub Pages.
 
-![Wet-lab and computational workflow: root sampling, RNA extraction, RNA quality control, library preparation, sequencing, bioinformatics](assets/figures/wet-lab-workflow.png)
+<img src="man/figures/wet-lab-workflow.png" alt="Six-panel workflow: root sampling, RNA extraction, RNA quality control, library preparation, sequencing, bioinformatics" width="100%">
 
 <sub>Panels 1–5 are the bench steps; panel 6 is the computational pipeline in
 this repository. Created with BioRender.</sub>
@@ -18,16 +18,28 @@ Anders, Vladislav Kim and Wolfgang Huber.
 
 ## Quick start
 
+Read it online: **<https://mghotbi.github.io/RNA-seq-workflow/>**
+
+Or install the package and open the vignette locally:
+
+```r
+# install.packages("remotes")
+remotes::install_github("mghotbi/RNA-seq-workflow", build_vignettes = TRUE)
+vignette("rnaseq-workflow", package = "rnaseqWorkflow")
+```
+
+To work on it as a repository instead:
+
 ```bash
 git clone https://github.com/mghotbi/RNA-seq-workflow.git
 cd RNA-seq-workflow
 
 Rscript install/dependencies.R   # CRAN + Bioconductor, ~15 min on a cold library
-make render                      # knits in ~2 min
+make site                        # builds the pkgdown site into docs/
 ```
 
-Open `docs/rnaseq-gene-pipeline.html`. That is the whole analysis: quality
-assessment, differential expression, annotated results and every figure.
+The vignette is the whole analysis: quality assessment, differential
+expression, annotated results and every figure.
 
 Nothing is downloaded. The document runs on the eight-sample count matrix
 packaged with Bioconductor's `airway` dataset, so it works on any machine,
@@ -51,15 +63,26 @@ cores; the salmon index alone needs ~16 GB of RAM to build. It writes
 
 | Output | Where |
 |---|---|
-| The rendered workflow | `docs/rnaseq-gene-pipeline.html` |
-| Landing page | `docs/index.html` |
-| Differential expression table | `results/de_dex_trt_vs_untrt.csv` |
-| Fitted DESeq2 object | `results/dds.rds` |
+| The rendered workflow | `docs/articles/rnaseq-workflow.html` |
+| Site home, built from this README | `docs/index.html` |
+| Function reference | `docs/reference/index.html` |
+| Differential expression table | `$RNASEQ_RESULTS_DIR/de_dex_trt_vs_untrt.csv` |
+| Fitted DESeq2 object | `$RNASEQ_RESULTS_DIR/dds.rds` |
 | Quantifications | `data/quants/<sample>/quant.sf` |
 | Cross-sample QC report | `data/quants/multiqc_report.html` |
 
 `dds.rds` is worth keeping: reload it to pull new contrasts without refitting
-the model.
+the model. A vignette must not write outside its own temporary directory, so
+set `RNASEQ_RESULTS_DIR` to collect these somewhere permanent:
+
+```bash
+RNASEQ_RESULTS_DIR=$PWD/results make site
+```
+
+The package also exports five helpers used throughout the vignette —
+`build_coldata()`, `filter_low_counts()`, `annotate_results()`,
+`tidy_results()` and `plot_volcano()` — documented under
+[Reference](https://mghotbi.github.io/RNA-seq-workflow/reference/).
 
 The document itself covers sample QC (variance stabilisation, distances, PCA,
 GLM-PCA, MDS), the paired differential expression analysis with dispersion
@@ -140,43 +163,20 @@ make publish        # commit and push
 ```
 
 Then, once only: **Settings → Pages → Build and deployment → Source:
-*GitHub Actions***. The workflow renders the vignette and deploys it to
+*GitHub Actions***. The workflow builds the pkgdown site and deploys it to
 <https://mghotbi.github.io/RNA-seq-workflow/>. The first run takes 15–25
-minutes because it installs Bioconductor; later runs hit the cache and take
-about three. Watch progress under the Actions tab.
+minutes because it installs Bioconductor; later runs hit the cache.
 
 `make check` exists because of one specific failure: **GitHub's web uploader
 silently ignores directories beginning with a dot.** Upload this repository
-through the browser and `.github/workflows/render.yml` never arrives, so no
+through the browser and `.github/workflows/pkgdown.yml` never arrives, so no
 workflow runs, Pages stays empty, and nothing reports an error. Push from a
 local clone with git, and run `make check` first.
 
-### How it works
-
-**Via GitHub Actions (recommended).** `.github/workflows/render.yml` renders
-inside the `bioconductor/bioconductor_docker` image, where the system
-libraries Gviz, sva and RUVSeq need already exist, then deploys. In the
-repository: *Settings → Pages → Build and deployment → Source: **GitHub
-Actions***. Push to `main` and the site builds itself. Pin the container tag
-to the Bioconductor release you develop against.
-
-**Committing the rendered output instead.** Remove the `docs/` line from
-`.gitignore`, then:
-
-```bash
-make docs
-git add -f docs && git commit -m "Publish rendered workflow" && git push
-```
-
-In *Settings → Pages*, set Source to *Deploy from a branch*, branch `main`,
-folder `/docs`.
-
-Either way the page lands at
-`https://mghotbi.github.io/RNA-seq-workflow/`. To host it under an
-existing user site, copy `docs/` into a subdirectory of `mghotbi.github.io`
-and link to it.
-
----
+The site is a [pkgdown](https://pkgdown.r-lib.org) site: the home page is
+built from this README, *Get started* is the vignette, *Reference* is
+generated from the roxygen comments in `R/helpers.R`, and *Changelog* is
+`NEWS.md`. Navigation, search and theming come from `_pkgdown.yml`.
 
 ## References
 
@@ -193,7 +193,7 @@ source behind the recommendation:
 | Library options, read length, depth | Illumina, *Methods for RNA sequencing*, M-GL-00034 v2.0 |
 | Production pipeline comparison | [nf-core/rnaseq](https://nf-co.re/rnaseq/output); Ewels et al. 2020, [10.1038/s41587-020-0439-x](https://doi.org/10.1038/s41587-020-0439-x) |
 
-To add your own, put a BibTeX entry in `analysis/references.bib` and cite it
+To add your own, put a BibTeX entry in `vignettes/references.bib` and cite it
 in the text as `[@key]`. The bibliography at the foot of the document is
 built from what you cite, so there is no list to keep in sync by hand.
 
@@ -208,16 +208,17 @@ rRNA-depletion performance separately.
 
 | File | Size | Use |
 |---|---|---|
-| `assets/figures/wet-lab-workflow.png` | 2200 px | web — used by the README, the Rmd and the landing page |
-| `assets/figures/wet-lab-workflow-print.png` | 6000 px | manuscripts, posters, print |
+| `man/figures/wet-lab-workflow.png` | 2200 px | README and the site home page |
+| `man/figures/wet-lab-workflow-print.png` | 6000 px | manuscripts, posters, print |
+| `vignettes/figures/wet-lab-workflow.png` | 2200 px | the vignette (must sit beside it) |
 
 The web copy is colour-quantised, which cuts it to roughly 430 kB with no
-visible difference. That matters because the vignette renders self-contained,
-so the image is embedded in the HTML. After editing the master, regenerate it:
+visible difference. After editing the master, regenerate both copies:
 
 ```bash
-python3 -c "from PIL import Image; im=Image.open('assets/figures/wet-lab-workflow-print.png').convert('RGB'); w=2200; im.resize((w, round(im.height*w/im.width)), Image.LANCZOS).save('assets/figures/wet-lab-workflow.png', optimize=True)"
-pngquant --quality=70-95 --force --ext .png assets/figures/wet-lab-workflow.png
+python3 -c "from PIL import Image; im=Image.open('man/figures/wet-lab-workflow-print.png').convert('RGB'); w=2200; im.resize((w, round(im.height*w/im.width)), Image.LANCZOS).save('man/figures/wet-lab-workflow.png', optimize=True)"
+pngquant --quality=70-95 --force --ext .png man/figures/wet-lab-workflow.png
+cp man/figures/wet-lab-workflow.png vignettes/figures/
 ```
 
 BioRender requires a "Created with BioRender.com" credit, already present in
@@ -256,22 +257,24 @@ reference. This version makes it runnable end to end:
 ## Layout
 
 ```
-├── analysis/
-│   ├── rnaseq-gene-pipeline.Rmd   the workflow document, parameterised
-│   └── references.bib             bibliography
+├── vignettes/
+│   ├── rnaseq-workflow.Rmd        the workflow, built as the Get started page
+│   ├── references.bib             bibliography
+│   └── figures/                   figure used by the vignette
+├── R/helpers.R                    exported functions, roxygen-documented
+├── man/                           generated docs + figures used by the README
 ├── workflow/
 │   ├── Snakefile                  FASTQ → salmon quantifications
 │   ├── config.yaml                samples, reference, tool settings
 │   └── envs/                      pinned conda environments
-├── R/helpers.R                    coldata, filtering, annotation, volcano
 ├── tests/test-helpers.R           unit tests
 ├── install/dependencies.R         one-shot install with a readiness report
-├── assets/                        stylesheet and figures
-├── index.html                     landing page
-├── publish.sh                     preflight check + push
-├── Makefile                       make help
-└── .github/workflows/render.yml   render + deploy
+├── _pkgdown.yml                   site structure, navbar, theme
+├── NEWS.md                        changelog, shown on the site
+├── DESCRIPTION                    package metadata
+└── .github/workflows/pkgdown.yml  build + deploy
 ```
+
 
 ## Requirements
 

@@ -1,0 +1,68 @@
+url: https://mghotbi.github.io/RNA-seq-workflow/
+
+template:
+  bootstrap: 5
+  bslib:
+    # Deep teal accent on Bootstrap 5's own type stack. No Google Fonts spec:
+    # that would make every site build depend on fetching font files, and a
+    # network hiccup would fail the deploy.
+    primary: "#1f6f78"
+    link-color: "#1f6f78"
+  opengraph:
+    twitter:
+      creator: "@GhotbiMitra"
+      card: summary_large_image
+
+home:
+  title: Gene-level RNA-seq, from raw reads to differential expression
+  description: >
+    A reproducible end-to-end RNA-seq workflow: salmon quantification,
+    tximeta import, DESeq2 differential expression, with the upstream
+    pipeline wired up as Snakemake.
+  links:
+  - text: Bioconductor rnaseqGene workflow
+    href: https://www.bioconductor.org/packages/release/workflows/vignettes/rnaseqGene/inst/doc/rnaseqGene.html
+
+navbar:
+  structure:
+    left:  [intro, reference, news]
+    right: [search, github]
+  components:
+    intro:
+      text: Get started
+      href: articles/rnaseq-workflow.html
+    reference:
+      text: Reference
+      href: reference/index.html
+    news:
+      text: Changelog
+      href: news/index.html
+
+reference:
+- title: Preparing input
+  desc: >
+    Assembling and validating the sample table that tximeta consumes, and
+    removing genes that carry no information.
+  contents:
+  - build_coldata
+  - filter_low_counts
+
+- title: Results
+  desc: >
+    Mapping identifiers, tidying the results table for export, and plotting.
+  contents:
+  - annotate_results
+  - tidy_results
+  - plot_volcano
+
+- title: Package
+  contents:
+  - rnaseqWorkflow-package
+
+footer:
+  structure:
+    left: [built_with, credit]
+    right: [legal]
+  components:
+    credit: "Figure created with BioRender."
+    legal: "Derived from the Bioconductor rnaseqGene workflow (Artistic-2.0)."

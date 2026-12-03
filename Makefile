@@ -3,18 +3,19 @@
 #  make help  for the list of targets
 # ===========================================================================
 
-RMD      := analysis/rnaseq-gene-pipeline.Rmd
+RMD      := vignettes/rnaseq-workflow.Rmd
 DOCS     := docs
 HTML     := $(DOCS)/rnaseq-gene-pipeline.html
 SNAKE    := --configfile workflow/config.yaml --snakefile workflow/Snakefile
 JOBS     ?= 4
 
-.PHONY: help deps render render-own docs test quant dry-run check publish clean distclean
+.PHONY: help deps site render render-own docs test quant dry-run check publish clean distclean
 
 help:
 	@echo ""
 	@echo "  deps        install CRAN + Bioconductor dependencies"
-	@echo "  render      knit the workflow using the packaged example counts"
+	@echo "  site        build the pkgdown site into docs/"
+	@echo "  render      knit the vignette on its own, without the site"
 	@echo "  render-own  knit it against your own salmon output (data/coldata.csv)"
 	@echo "  docs        render + assemble the GitHub Pages site in $(DOCS)/"
 	@echo "  test        run the helper unit tests"
@@ -29,21 +30,21 @@ help:
 deps:
 	Rscript install/dependencies.R
 
+site:
+	Rscript -e 'roxygen2::roxygenise(); pkgdown::build_site(preview = FALSE)'
+
 render:
 	@mkdir -p $(DOCS)
-	Rscript -e 'rmarkdown::render("$(RMD)", output_file = "rnaseq-gene-pipeline.html", output_dir = "$(DOCS)")'
+	Rscript -e 'rmarkdown::render("$(RMD)", output_dir = "$(DOCS)")'
 
 render-own:
 	@mkdir -p $(DOCS)
 	@test -f data/coldata.csv || { \
 	  echo "data/coldata.csv not found - run 'make quant' first"; exit 1; }
-	Rscript -e 'rmarkdown::render("$(RMD)", output_file = "rnaseq-gene-pipeline.html", output_dir = "$(DOCS)", params = list(source = "quants", coldata = "../data/coldata.csv"))'
+	Rscript -e 'rmarkdown::render("$(RMD)", output_dir = "$(DOCS)", params = list(source = "quants", coldata = "../data/coldata.csv"))'
 
-docs: render
-	cp index.html $(DOCS)/index.html
-	mkdir -p $(DOCS)/assets/figures
-	cp assets/figures/wet-lab-workflow.png $(DOCS)/assets/figures/
-	touch $(DOCS)/.nojekyll
+docs: site
+	@touch $(DOCS)/.nojekyll
 	@echo "site ready in $(DOCS)/ - open $(DOCS)/index.html"
 
 test:
@@ -62,7 +63,7 @@ quant:
 	snakemake -j $(JOBS) --use-conda --latency-wait 60 $(SNAKE)
 
 clean:
-	rm -rf analysis/*_cache analysis/*_files analysis/rnaseq-gene-pipeline.md
+	rm -rf vignettes/*_cache vignettes/*_files vignettes/*.html vignettes/*.md
 	rm -rf .snakemake logs
 
 distclean: clean

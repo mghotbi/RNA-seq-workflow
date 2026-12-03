@@ -7,7 +7,7 @@
 #
 # The most common way this repo breaks is that .github/ and .gitignore are
 # silently dropped: GitHub's web uploader ignores dot-directories, and some
-# unzip tools hide them. Without .github/workflows/render.yml nothing renders
+# unzip tools hide them. Without .github/workflows/pkgdown.yml nothing renders
 # and Pages stays empty, with no error anywhere. This script catches that.
 # ---------------------------------------------------------------------------
 set -uo pipefail
@@ -16,19 +16,22 @@ PUSH=0
 [ "${1:-}" = "--push" ] && PUSH=1
 
 required=(
-  "analysis/rnaseq-gene-pipeline.Rmd"
-  "analysis/references.bib"
-  "assets/style.css"
-  "assets/figures/wet-lab-workflow.png"
+  "DESCRIPTION"
+  "NAMESPACE"
+  "_pkgdown.yml"
+  "NEWS.md"
+  "vignettes/rnaseq-workflow.Rmd"
+  "vignettes/references.bib"
+  "vignettes/figures/wet-lab-workflow.png"
+  "man/figures/wet-lab-workflow.png"
   "workflow/Snakefile"
   "workflow/config.yaml"
   "R/helpers.R"
   "install/dependencies.R"
-  "index.html"
   "Makefile"
   "README.md"
   ".gitignore"
-  ".github/workflows/render.yml"
+  ".github/workflows/pkgdown.yml"
 )
 
 missing=0
@@ -51,10 +54,10 @@ if [ "$missing" -gt 0 ]; then
 fi
 
 # The figure is referenced from three places; make sure the path is real.
-for src in README.md index.html analysis/rnaseq-gene-pipeline.Rmd; do
+for src in README.md vignettes/rnaseq-workflow.Rmd; do
   grep -o '[A-Za-z./_-]*wet-lab-workflow\.png' "$src" | while read -r p; do
     resolved="$p"
-    case "$src" in analysis/*) resolved="analysis/$p" ;; esac
+    case "$src" in vignettes/*) resolved="vignettes/$p" ;; esac
     resolved=$(cd "$(dirname "$resolved")" 2>/dev/null && pwd)/$(basename "$p")
     [ -f "$resolved" ] || echo "  WARNING  $src points at a missing image: $p"
   done
