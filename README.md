@@ -76,14 +76,27 @@ and re-usable:
 `assets/figures/wet-lab-workflow.png` is the six-panel schematic, shown as
 Figure 1 at the top of the document and on the landing page.
 
-**Replace it before you publish or submit.** The file in this repository was
-recovered from a screenshot, so it is screen resolution and fine for the web
-but not for print. Export the original from BioRender (PNG at 300 DPI, or
-SVG) and overwrite the file in place — nothing else needs changing, since both
-the Rmd and `index.html` reference it by that path. BioRender also requires a
-"Created with BioRender.com" credit, and publication in a journal needs a
-publication licence obtained through your BioRender account; the credit line
-is already in the figure caption and the landing page.
+Two copies are kept:
+
+| File | Size | Use |
+|---|---|---|
+| `wet-lab-workflow.png` | 2200 px wide | web — referenced by the Rmd and `index.html`, embedded in the rendered HTML |
+| `wet-lab-workflow-print.png` | 6000 px wide | manuscripts, posters, anything printed |
+
+The web copy is colour-quantised, which cuts it from 1.1 MB to roughly 430 kB
+with no visible difference; that matters because the vignette is rendered
+self-contained, so the image is base64-embedded in the HTML. Regenerate it
+after any change to the master:
+
+```bash
+python3 -c "from PIL import Image; im=Image.open('assets/figures/wet-lab-workflow-print.png').convert('RGB'); w=2200; im.resize((w, round(im.height*w/im.width)), Image.LANCZOS).save('assets/figures/wet-lab-workflow.png', optimize=True)"
+pngquant --quality=70-95 --force --ext .png assets/figures/wet-lab-workflow.png
+```
+
+BioRender requires a "Created with BioRender.com" credit, and journal
+publication needs a publication licence obtained through your BioRender
+account. The credit line is already in the figure caption and on the landing
+page.
 
 One thing to keep straight: the figure describes a **wheat root** experiment,
 while the worked example in the document is the public `airway` dataset. That
@@ -189,7 +202,7 @@ Two things that are easy to get wrong and expensive to notice late:
 ├── install/dependencies.R         one-shot install + readiness report
 ├── assets/
 │   ├── style.css                  vignette stylesheet
-│   └── figures/                   the workflow figure
+│   └── figures/                   workflow figure, web + print copies
 ├── index.html                     landing page for the Pages site
 ├── Makefile                       make help
 └── .github/workflows/render.yml   render + deploy
