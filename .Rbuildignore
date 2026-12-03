@@ -1,0 +1,16 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^_pkgdown\.yml$
+^docs$
+^pkgdown$
+^\.github$
+^Makefile$
+^publish\.sh$
+^workflow$
+^install$
+^tests$
+^assets$
+^data$
+^index\.html$
+^LICENSE\.md$
+^\.gitignore$
