@@ -1,0 +1,9 @@
+names,cell,dex,files
+SRR1039508,N61311,untrt,data/quants/SRR1039508/quant.sf
+SRR1039509,N61311,trt,data/quants/SRR1039509/quant.sf
+SRR1039512,N052611,untrt,data/quants/SRR1039512/quant.sf
+SRR1039513,N052611,trt,data/quants/SRR1039513/quant.sf
+SRR1039516,N080611,untrt,data/quants/SRR1039516/quant.sf
+SRR1039517,N080611,trt,data/quants/SRR1039517/quant.sf
+SRR1039520,N061011,untrt,data/quants/SRR1039520/quant.sf
+SRR1039521,N061011,trt,data/quants/SRR1039521/quant.sf

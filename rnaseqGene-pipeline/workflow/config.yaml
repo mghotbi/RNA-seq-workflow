@@ -1,0 +1,47 @@
+# ---------------------------------------------------------------------------
+# config.yaml - single place to change anything about the upstream run
+# ---------------------------------------------------------------------------
+
+# SRA run accessions (airway experiment, Himes et al. 2014; GEO: GSE52778).
+# Four donors x {untreated, dexamethasone}.
+samples:
+  - SRR1039508   # N61311  untreated
+  - SRR1039509   # N61311  dexamethasone
+  - SRR1039512   # N052611 untreated
+  - SRR1039513   # N052611 dexamethasone
+  - SRR1039516   # N080611 untreated
+  - SRR1039517   # N080611 dexamethasone
+  - SRR1039520   # N061011 untreated
+  - SRR1039521   # N061011 dexamethasone
+
+# Reference transcriptome. GENCODE is required for tximeta to recognise the
+# checksum and auto-attach annotation metadata.
+reference:
+  source: gencode
+  release: "49"
+  organism: human
+  fasta_url: "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.transcripts.fa.gz"
+  # Optional decoy-aware index (Srivastava et al. 2020). Set to the primary
+  # assembly FASTA to enable; leave empty for a transcriptome-only index.
+  genome_url: "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/GRCh38.primary_assembly.genome.fa.gz"
+  use_decoys: true
+
+# Paths (relative to the repository root unless absolute)
+paths:
+  fastq:  "data/fastq"
+  index:  "data/index"
+  quants: "data/quants"
+  refs:   "data/refs"
+
+# Tool settings
+salmon:
+  threads: 6
+  libtype: "A"            # automatic library-type detection
+  gc_bias: true           # recommended unless you know bias is absent
+  seq_bias: true
+  pos_bias: false
+  num_gibbs_samples: 20   # optional posterior samples; 0 to disable
+  kmer: 31
+
+fasterq_dump:
+  threads: 4

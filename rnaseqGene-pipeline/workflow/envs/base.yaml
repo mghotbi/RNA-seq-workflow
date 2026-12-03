@@ -1,0 +1,9 @@
+name: base-utils
+channels:
+  - conda-forge
+dependencies:
+  - curl
+  - coreutils
+  - gzip
+  - grep
+  - sed

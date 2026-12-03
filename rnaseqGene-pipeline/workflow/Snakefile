@@ -1,0 +1,234 @@
+# ===========================================================================
+#  Snakefile - raw reads to salmon quantifications
+#
+#  Dry run :  snakemake -n -p --configfile workflow/config.yaml
+#  Local   :  snakemake -c 6 --use-conda --configfile workflow/config.yaml
+#  SLURM   :  snakemake -j 4 --latency-wait 60 --use-conda \
+#                       --configfile workflow/config.yaml \
+#                       --cluster "sbatch -N 1 -n 6 --mem=32G -t 04:00:00"
+#
+#  Everything is driven by workflow/config.yaml - no paths are hard-coded.
+# ===========================================================================
+
+import os
+
+configfile: "workflow/config.yaml"
+
+SAMPLES = config["samples"]
+REF     = config["reference"]
+P       = config["paths"]
+SAL     = config["salmon"]
+
+INDEX_NAME = f"gencode.v{REF['release']}_salmon_index"
+INDEX_DIR  = os.path.join(P["index"], INDEX_NAME)
+
+# A salmon index is a directory; use a file inside it as the sentinel so
+# Snakemake can reason about completeness.
+INDEX_SENTINEL = os.path.join(INDEX_DIR, "info.json")
+
+
+# ---------------------------------------------------------------------------
+# Targets
+# ---------------------------------------------------------------------------
+rule all:
+    input:
+        expand(os.path.join(P["quants"], "{sample}", "quant.sf"), sample=SAMPLES),
+        os.path.join(P["quants"], "multiqc_report.html"),
+
+
+# ---------------------------------------------------------------------------
+# 1. Reference transcriptome (and optional genome for decoys)
+# ---------------------------------------------------------------------------
+rule get_transcriptome:
+    output:
+        os.path.join(P["refs"], f"gencode.v{REF['release']}.transcripts.fa.gz"),
+    params:
+        url=REF["fasta_url"],
+    conda:
+        "envs/base.yaml"
+    log:
+        "logs/get_transcriptome.log",
+    shell:
+        "curl -fsSL --retry 3 -o {output} {params.url} 2> {log}"
+
+
+rule get_genome:
+    output:
+        os.path.join(P["refs"], "GRCh38.primary_assembly.genome.fa.gz"),
+    params:
+        url=REF["genome_url"],
+    conda:
+        "envs/base.yaml"
+    log:
+        "logs/get_genome.log",
+    shell:
+        "curl -fsSL --retry 3 -o {output} {params.url} 2> {log}"
+
+
+# ---------------------------------------------------------------------------
+# 2. Salmon index
+#
+#    --gencode strips the pipe-delimited extras from GENCODE FASTA headers,
+#    leaving bare ENST IDs. With use_decoys: true we build the decoy-aware
+#    index recommended by Srivastava et al. (2020).
+# ---------------------------------------------------------------------------
+rule build_decoy_set:
+    input:
+        txome=rules.get_transcriptome.output,
+        genome=rules.get_genome.output,
+    output:
+        gentrome=temp(os.path.join(P["refs"], "gentrome.fa.gz")),
+        decoys=os.path.join(P["refs"], "decoys.txt"),
+    conda:
+        "envs/base.yaml"
+    log:
+        "logs/build_decoy_set.log",
+    shell:
+        r"""
+        (
+          set -euo pipefail
+          # decoy names = genome sequence names
+          zcat {input.genome} | grep '^>' | cut -d ' ' -f1 | tr -d '>' > {output.decoys}
+          # gentrome = transcripts followed by genome
+          cat {input.txome} {input.genome} > {output.gentrome}
+        ) 2> {log}
+        """
+
+
+def index_input(wildcards):
+    """Transcriptome alone, or the decoy-aware gentrome + decoy name list."""
+    if config["reference"].get("use_decoys", False):
+        return {
+            "fasta": os.path.join(P["refs"], "gentrome.fa.gz"),
+            "decoys": os.path.join(P["refs"], "decoys.txt"),
+        }
+    return {
+        "fasta": os.path.join(
+            P["refs"], f"gencode.v{config['reference']['release']}.transcripts.fa.gz"
+        )
+    }
+
+
+rule salmon_index:
+    input:
+        unpack(index_input),
+    output:
+        INDEX_SENTINEL,
+    params:
+        outdir=INDEX_DIR,
+        kmer=SAL["kmer"],
+        decoy_flag=lambda w, input: (
+            f"-d {input.decoys}" if hasattr(input, "decoys") else ""
+        ),
+    threads: SAL["threads"]
+    conda:
+        "envs/salmon.yaml"
+    log:
+        "logs/salmon_index.log",
+    shell:
+        "salmon index --gencode -t {input.fasta} {params.decoy_flag} "
+        "-i {params.outdir} -k {params.kmer} -p {threads} &> {log}"
+
+
+# ---------------------------------------------------------------------------
+# 3. FASTQ retrieval from the SRA
+#
+#    prefetch then fasterq-dump is markedly faster and more robust than
+#    fasterq-dump alone over a slow link. ~22 GB gzipped for all 8 runs.
+# ---------------------------------------------------------------------------
+rule fasterq_dump:
+    output:
+        r1=os.path.join(P["fastq"], "{sample}_1.fastq.gz"),
+        r2=os.path.join(P["fastq"], "{sample}_2.fastq.gz"),
+    params:
+        outdir=P["fastq"],
+    threads: config["fasterq_dump"]["threads"]
+    conda:
+        "envs/sratools.yaml"
+    log:
+        "logs/fasterq_dump/{sample}.log",
+    shell:
+        r"""
+        (
+          set -euo pipefail
+          prefetch --max-size u --output-directory {params.outdir} {wildcards.sample}
+          fasterq-dump --progress --threads {threads} --split-3 \
+                       --outdir {params.outdir} \
+                       {params.outdir}/{wildcards.sample}
+          gzip -f {params.outdir}/{wildcards.sample}_1.fastq
+          gzip -f {params.outdir}/{wildcards.sample}_2.fastq
+          rm -rf {params.outdir}/{wildcards.sample}
+        ) &> {log}
+        """
+
+
+# ---------------------------------------------------------------------------
+# 4. Quantification
+# ---------------------------------------------------------------------------
+rule salmon_quant:
+    input:
+        r1=os.path.join(P["fastq"], "{sample}_1.fastq.gz"),
+        r2=os.path.join(P["fastq"], "{sample}_2.fastq.gz"),
+        index=INDEX_SENTINEL,
+    output:
+        quant=os.path.join(P["quants"], "{sample}", "quant.sf"),
+    params:
+        outdir=lambda w: os.path.join(P["quants"], w.sample),
+        indexdir=INDEX_DIR,
+        libtype=SAL["libtype"],
+        gc="--gcBias" if SAL["gc_bias"] else "",
+        sb="--seqBias" if SAL["seq_bias"] else "",
+        pb="--posBias" if SAL["pos_bias"] else "",
+        gibbs=(
+            f"--numGibbsSamples {SAL['num_gibbs_samples']}"
+            if SAL["num_gibbs_samples"] else ""
+        ),
+    threads: SAL["threads"]
+    conda:
+        "envs/salmon.yaml"
+    log:
+        "logs/salmon_quant/{sample}.log",
+    shell:
+        "salmon quant -i {params.indexdir} -l {params.libtype} -p {threads} "
+        "{params.gc} {params.sb} {params.pb} {params.gibbs} "
+        "-o {params.outdir} -1 {input.r1} -2 {input.r2} &> {log}"
+
+
+# ---------------------------------------------------------------------------
+# 5. QC summary across runs
+# ---------------------------------------------------------------------------
+rule multiqc:
+    input:
+        expand(os.path.join(P["quants"], "{sample}", "quant.sf"), sample=SAMPLES),
+    output:
+        os.path.join(P["quants"], "multiqc_report.html"),
+    params:
+        indir=P["quants"],
+        outdir=P["quants"],
+    conda:
+        "envs/multiqc.yaml"
+    log:
+        "logs/multiqc.log",
+    shell:
+        "multiqc --force --outdir {params.outdir} {params.indir} &> {log}"
+
+
+# ---------------------------------------------------------------------------
+# 6. Hand-off to R: write the colData table the Rmd expects
+# ---------------------------------------------------------------------------
+rule sample_table:
+    output:
+        "data/coldata.csv",
+    log:
+        "logs/sample_table.log",
+    run:
+        import csv
+
+        donors = ["N61311", "N61311", "N052611", "N052611",
+                  "N080611", "N080611", "N061011", "N061011"]
+        dex = ["untrt", "trt"] * 4
+        with open(output[0], "w", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["names", "cell", "dex", "files"])
+            for s, d, x in zip(SAMPLES, donors, dex):
+                w.writerow([s, d, x, os.path.join(P["quants"], s, "quant.sf")])

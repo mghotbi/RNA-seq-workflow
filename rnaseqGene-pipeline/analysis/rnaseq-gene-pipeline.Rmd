@@ -1,0 +1,1037 @@
+---
+title: "RNA-seq, end to end"
+subtitle: "From raw FASTQ to differential expression, gene level"
+author: "Mitra Ghotbi"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output:
+  html_document:
+    theme: default
+    css: ../assets/style.css
+    toc: true
+    toc_depth: 3
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    number_sections: true
+    code_folding: show
+    code_download: true
+    fig_width: 7
+    fig_height: 5
+    df_print: paged
+    self_contained: true
+    mathjax: default
+params:
+  # "airway"  - use the counts bundled in the airway package (always knits,
+  #             no large downloads; this is the default so CI can render)
+  # "quants"  - import your own salmon output listed in data/coldata.csv
+  source: "airway"
+  coldata: "../data/coldata.csv"
+  fdr: 0.05
+  lfc_threshold: 0
+  run_batch_section: true
+  run_timecourse: true
+bibliography: references.bib
+link-citations: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo       = TRUE,
+  message    = FALSE,
+  warning    = FALSE,
+  cache      = TRUE,
+  cache.lazy = FALSE,
+  comment    = "#>",
+  collapse   = TRUE,
+  dpi        = 150,
+  fig.align  = "center",
+  out.width  = "100%"
+)
+options(width = 90, timeout = 3600)
+set.seed(20261203)   # glmpca and svaseq are stochastic; pin them
+```
+
+<div class="lead">
+A reproducible, gene-level RNA-seq workflow: eight airway smooth-muscle
+samples, four donors, dexamethasone versus control. Raw reads are quantified
+against the reference transcriptome with **salmon**, imported with
+**tximeta**, and tested with **DESeq2**. Every figure below is produced by the
+code shown next to it.
+</div>
+
+> **How to reproduce.** The upstream, compute-heavy half (§2) is documented and
+> runnable but not executed when this page is knitted. The analysis half (§3
+> onward) runs end to end in a couple of minutes on a laptop. Set
+> `params$source` to `"quants"` to point it at your own salmon directories
+> instead of the bundled counts.
+
+---
+
+# Design and provenance {#design}
+
+Four primary human airway smooth-muscle cell lines were each split into a
+treated and an untreated aliquot, then exposed to 1 µM dexamethasone for 18
+hours [@Himes2014]. That paired structure is the single most important fact
+about this dataset, and it drives the design formula used throughout:
+
+$$\texttt{\sim cell + dex}$$
+
+The `dex` term is the effect of interest; `cell` absorbs the donor-to-donor
+differences so they do not inflate the residual variance. Ignoring `cell`
+would cost real power, as §4.4 makes visible.
+
+| | |
+|---|---|
+| Experiment | GEO [GSE52778](https://www.ncbi.nlm.nih.gov/geo/query/acc.cgi?acc=GSE52778), SRA SRP033351 |
+| Runs | SRR1039508/09/12/13/16/17/20/21 |
+| Donors | N61311, N052611, N080611, N061011 |
+| Treatment | 1 µM dexamethasone, 18 h, vs. untreated |
+| Reference | GENCODE human transcripts |
+| Quantifier | salmon, selective alignment, GC-bias correction |
+
+```{r libraries}
+suppressPackageStartupMessages({
+  # containers and import
+  library(SummarizedExperiment)
+  library(tximeta)
+  library(DESeq2)
+  # transformation, distances, ordination
+  library(vsn)
+  library(PoiClaClu)
+  library(glmpca)
+  # plotting
+  library(ggplot2)
+  library(pheatmap)
+  library(RColorBrewer)
+  library(ggbeeswarm)
+  # shrinkage, annotation, genomic plots
+  library(apeglm)
+  library(AnnotationDbi)
+  library(org.Hs.eg.db)
+})
+
+theme_set(
+  theme_bw(base_size = 12) +
+    theme(
+      panel.grid.minor = element_blank(),
+      panel.border     = element_rect(colour = "grey70", fill = NA),
+      strip.background = element_rect(fill = "grey95", colour = "grey70"),
+      plot.title       = element_text(face = "bold", size = 13),
+      legend.position  = "right"
+    )
+)
+
+# A consistent two-colour treatment palette and a four-colour donor palette,
+# both colour-blind safe.
+pal_dex  <- c(untrt = "#4C72B0", trt = "#DD8452")
+pal_cell <- c("#55A868", "#C44E52", "#8172B3", "#937860")
+```
+
+`r sprintf("Rendered with R %s and DESeq2 %s.", paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion("DESeq2")))`
+
+---
+
+# Upstream: reads to transcript abundances {#upstream}
+
+This section is `eval=FALSE`. It documents exactly how the quantifications
+were produced, so the numbers downstream are traceable. The same steps are
+wired up as a Snakemake workflow in `workflow/`, which is the version to
+actually run.
+
+## Retrieving the reads
+
+`prefetch` followed by `fasterq-dump` is faster and far more robust over a
+slow link than `fasterq-dump` alone. All eight runs come to roughly 22 GB
+gzipped.
+
+```{bash fastq, eval=FALSE}
+for SRR in SRR1039508 SRR1039509 SRR1039512 SRR1039513 \
+           SRR1039516 SRR1039517 SRR1039520 SRR1039521; do
+  prefetch --max-size u --output-directory data/fastq "$SRR"
+  fasterq-dump --progress --threads 4 --split-3 \
+               --outdir data/fastq "data/fastq/$SRR"
+  pigz -f "data/fastq/${SRR}_1.fastq" "data/fastq/${SRR}_2.fastq"
+done
+```
+
+## Building the index
+
+Two details matter. `--gencode` strips the pipe-delimited extras from GENCODE
+FASTA headers, leaving bare `ENST` identifiers, without which the
+transcript-to-gene mapping later fails. And a **decoy-aware** index, built
+from the genome alongside the transcriptome, measurably reduces spurious
+mappings of reads whose true origin is intergenic or intronic
+[@Srivastava2020].
+
+```{bash index, eval=FALSE}
+REL=49
+BASE=https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_${REL}
+
+curl -fsSL -O ${BASE}/gencode.v${REL}.transcripts.fa.gz
+curl -fsSL -O ${BASE}/GRCh38.primary_assembly.genome.fa.gz
+
+# decoy names = genome sequence names; gentrome = transcripts then genome
+zcat GRCh38.primary_assembly.genome.fa.gz \
+  | grep '^>' | cut -d ' ' -f1 | tr -d '>' > decoys.txt
+cat gencode.v${REL}.transcripts.fa.gz \
+    GRCh38.primary_assembly.genome.fa.gz > gentrome.fa.gz
+
+salmon index --gencode -t gentrome.fa.gz -d decoys.txt \
+             -i gencode.v${REL}_salmon_index -k 31 -p 6
+```
+
+## Quantifying
+
+```{bash quant, eval=FALSE}
+salmon quant -i data/index/gencode.v49_salmon_index -l A -p 6 \
+             --gcBias --seqBias --numGibbsSamples 20 \
+             -o data/quants/SRR1039508 \
+             -1 data/fastq/SRR1039508_1.fastq.gz \
+             -2 data/fastq/SRR1039508_2.fastq.gz
+```
+
+`-l A` detects the library type automatically. `--gcBias` and `--seqBias`
+estimate correction factors for biases that are present in most real
+libraries [@Love2016; @Patro2017]; leave them on unless you have a reason not
+to. `--numGibbsSamples` writes posterior samples, which are optional here but
+useful for uncertainty-aware downstream tools.
+
+Or, preferably, the whole thing at once:
+
+```{bash snakemake, eval=FALSE}
+snakemake -j 4 --use-conda --latency-wait 60 \
+          --configfile workflow/config.yaml --snakefile workflow/Snakefile
+```
+
+## Why quantify rather than align and count
+
+Three concrete gains over aligning to the genome and counting overlaps:
+changes in effective gene length across samples (differential isoform usage)
+are corrected for; the step is much faster and needs far less disk; and reads
+that map to several homologous genes are apportioned rather than discarded
+[@Soneson2015; @Robert2015; @Trapnell2013].
+
+---
+
+# Import {#import}
+
+## From quant.sf to a gene-level SummarizedExperiment
+
+`tximeta` reads the salmon output, recognises the reference transcriptome from
+its checksum, and attaches the matching annotation automatically, so the
+object knows which genome build it is on. That provenance is what makes the
+genomic plots in §8 safe to draw.
+
+The chunk below is the one place the two modes diverge. With
+`params$source == "quants"` it imports your own quantifications; otherwise it
+demonstrates the import on the two salmon directories bundled in the `airway`
+package and then proceeds with the full eight-sample counts from the same
+package.
+
+```{r import}
+library(airway)
+
+if (identical(params$source, "quants")) {
+
+  stopifnot(
+    "coldata file not found - run the Snakemake workflow first" =
+      file.exists(params$coldata)
+  )
+  coldata <- read.csv(params$coldata, stringsAsFactors = FALSE)
+  stopifnot(
+    "coldata needs 'names' and 'files' columns" =
+      all(c("names", "files") %in% colnames(coldata)),
+    "some quant.sf files are missing" = all(file.exists(coldata$files))
+  )
+
+  se  <- tximeta(coldata)                 # transcript level
+  gse <- summarizeToGene(se)              # gene level
+  gse$cell <- factor(gse$cell)
+  gse$dex  <- factor(gse$dex, levels = c("untrt", "trt"))
+
+} else {
+
+  # --- demonstration of the import itself, on two bundled samples ----------
+  dir <- system.file("extdata", package = "airway", mustWork = TRUE)
+  demo <- read.csv(file.path(dir, "sample_table.csv"),
+                   row.names = 1, stringsAsFactors = FALSE)[1:2, ]
+  demo$names <- demo$Run
+  # bundled quant files are gzipped to keep the data package small
+  demo$files <- file.path(dir, "quants", demo$names, "quant.sf.gz")
+  stopifnot(all(file.exists(demo$files)))
+
+  se_demo <- tryCatch(
+    tximeta(demo),
+    error = function(e) {
+      message("tximeta could not reach its annotation sources: ",
+              conditionMessage(e),
+              "\nContinuing with the bundled gene-level counts.")
+      NULL
+    }
+  )
+  if (!is.null(se_demo)) {
+    cat("transcript-level dimensions:", dim(se_demo), "\n")
+    se_demo_gene <- summarizeToGene(se_demo)
+    cat("gene-level dimensions:      ", dim(se_demo_gene), "\n")
+  }
+
+  # --- the full eight-sample object ---------------------------------------
+  data(gse)
+  gse$cell <- gse$donor
+  gse$dex  <- gse$condition
+  levels(gse$dex) <- c("untrt", "trt")   # order is preserved, names change
+  gse$dex  <- relevel(gse$dex, "untrt")  # reference level = untreated
+}
+
+gse
+```
+
+Renaming factor levels and re-levelling are different operations and it is
+worth keeping them straight. `levels(x) <- c(...)` relabels in place and
+**must** preserve order. `relevel()` changes which level is the reference,
+which changes how contrasts are coded and would flip the sign of the fold
+change here.
+
+## What is in the object
+
+```{r se-anatomy}
+assayNames(gse)
+round(colSums(assay(gse, "counts")) / 1e6, 1)   # library sizes, millions
+colData(gse)[, c("cell", "dex")]
+```
+
+Three assays: `counts` (estimated fragments per gene), `abundance` (TPM) and
+`length` (effective gene lengths, which absorb both bias and isoform-usage
+effects). DESeq2 uses `counts` for testing and `length` as an offset.
+
+A critical constraint, and the reason pre-normalised values must never be
+substituted here: DESeq2's model needs **un-normalised** counts to estimate
+measurement precision. It handles library-size differences internally.
+
+```{r rowranges}
+rowRanges(gse)[1:3]
+seqinfo(rowRanges(gse))
+```
+
+## Constructing the DESeqDataSet
+
+```{r dds}
+dds <- DESeqDataSet(gse, design = ~ cell + dex)
+dds
+```
+
+Had you only a count matrix and a sample table, the entry point is
+`DESeqDataSetFromMatrix()` instead:
+
+```{r dds-from-matrix, eval=FALSE}
+dds <- DESeqDataSetFromMatrix(
+  countData = round(assay(gse, "counts")),   # must be integers
+  colData   = colData(gse),
+  design    = ~ cell + dex
+)
+```
+
+If you take that route, verify by eye that the columns of the count matrix are
+in the same order as the rows of the sample table. A silent mismatch here
+produces a confident, wrong answer. Building from a `SummarizedExperiment`
+avoids the problem entirely, because subsetting keeps the two in step.
+
+---
+
+# Quality assessment and exploratory analysis {#eda}
+
+Two distinct paths run through this workflow. Here we transform the counts to
+explore sample relationships; in §5 we go back to the raw counts for testing.
+That separation is deliberate, not stylistic: the tests need untransformed
+counts to model the mean-variance relationship.
+
+## Pre-filtering
+
+Rows that are nearly all zero carry no information about differential
+expression but do cost memory, time, and multiple-testing burden. A count of
+10 in at least as many samples as the smallest group is a sound default for
+bulk RNA-seq.
+
+```{r filter}
+smallest_group <- min(table(dds$dex))
+keep <- rowSums(counts(dds) >= 10) >= smallest_group
+cat(sprintf("smallest group: %d samples\n%d of %d genes retained (%.1f%%)\n",
+            smallest_group, sum(keep), length(keep), 100 * mean(keep)))
+dds <- dds[keep, ]
+```
+
+## Stabilising the variance
+
+Clustering and PCA assume roughly constant variance across the dynamic range.
+Count data violates that badly: variance grows with the mean. Simulated
+Poisson counts make the problem and the fix visible.
+
+```{r meansd, fig.height=3.4, fig.width=9}
+lambda <- 10^seq(-1, 2, length.out = 1000)
+cts    <- matrix(rpois(1000 * 100, lambda), ncol = 100)
+
+op <- par(mfrow = c(1, 2))
+meanSdPlot(cts, ranks = FALSE)                  # raw counts
+meanSdPlot(log2(cts + 1), ranks = FALSE)        # naive log
+par(op)
+```
+
+Raw counts fan out to the right; the naive log over-corrects and inflates the
+variance of the smallest values, which then dominate any distance measure.
+DESeq2 offers two transformations that flatten the trend properly: the
+variance-stabilising transformation (`vst`) and the regularised log (`rlog`).
+
+Which to use: `vst` is much faster and more robust to high-count outliers, so
+prefer it for $n > 30$. `rlog` can do better on small datasets with a wide
+range of sequencing depth. With eight samples we compute both and compare.
+
+```{r transforms}
+vsd <- vst(dds,  blind = FALSE)
+rld <- rlog(dds, blind = FALSE)
+assay(vsd)[1:3, 1:4]
+```
+
+`blind = FALSE` means the design is used to estimate the global dispersion
+trend, not to transform individual values. It does not bias the comparison of
+interest. Use `blind = TRUE` only for a genuinely unsupervised look.
+
+```{r transform-scatter, fig.height=3.6, fig.width=10}
+dds <- estimateSizeFactors(dds)
+
+mk <- function(m, label) {
+  d <- as.data.frame(m[, 1:2])
+  colnames(d) <- c("x", "y")
+  d$transformation <- label
+  d
+}
+df <- rbind(
+  mk(log2(counts(dds, normalized = TRUE)[, 1:2] + 1), "log2(x + 1)"),
+  mk(assay(vsd)[, 1:2], "vst"),
+  mk(assay(rld)[, 1:2], "rlog")
+)
+df$transformation <- factor(df$transformation,
+                            levels = c("log2(x + 1)", "vst", "rlog"))
+
+ggplot(df, aes(x, y)) +
+  geom_hex(bins = 80) +
+  scale_fill_viridis_c(option = "mako", direction = -1) +
+  coord_fixed() +
+  facet_grid(. ~ transformation) +
+  labs(x = "sample 1", y = "sample 2", fill = "genes",
+       title = "The same two samples under three transformations")
+```
+
+Low-count genes, bottom left, are wildly variable on the naive log scale and
+compressed by both `vst` and `rlog`. It is the deviation from $y = x$ that
+feeds the distances and the PCA, so that compression is exactly what we want.
+
+## Sample-to-sample distances
+
+```{r dist-heatmap, fig.height=5, fig.width=6.5}
+sampleDists      <- dist(t(assay(vsd)))   # genes as dimensions, samples as rows
+sampleDistMatrix <- as.matrix(sampleDists)
+rownames(sampleDistMatrix) <- paste(vsd$dex, vsd$cell, sep = " - ")
+colnames(sampleDistMatrix) <- NULL
+
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col  = colorRampPalette(rev(brewer.pal(9, "Blues")))(255),
+         main = "Euclidean distance on VST data")
+```
+
+Passing `sampleDists` explicitly matters. Without it `pheatmap` would treat
+the distance matrix as data and compute distances between distances.
+
+The Poisson distance is an alternative that models the count variance
+structure directly, and it takes the **raw** matrix, samples as rows
+[@Witten2011].
+
+```{r poisson-dist, fig.height=5, fig.width=6.5}
+poisd <- PoissonDistance(t(counts(dds)))
+m     <- as.matrix(poisd$dd)
+rownames(m) <- paste(dds$dex, dds$cell, sep = " - ")
+colnames(m) <- NULL
+pheatmap(m,
+         clustering_distance_rows = poisd$dd,
+         clustering_distance_cols = poisd$dd,
+         col  = colorRampPalette(rev(brewer.pal(9, "Blues")))(255),
+         main = "Poisson distance on raw counts")
+```
+
+## PCA
+
+```{r pca, fig.height=4.6, fig.width=6.5}
+pcaData    <- plotPCA(vsd, intgroup = c("dex", "cell"), returnData = TRUE)
+percentVar <- round(100 * attr(pcaData, "percentVar"))
+
+ggplot(pcaData, aes(PC1, PC2, colour = dex, shape = cell)) +
+  geom_point(size = 3.5, alpha = 0.9) +
+  scale_colour_manual(values = pal_dex) +
+  coord_fixed() +
+  labs(
+    x = paste0("PC1: ", percentVar[1], "% variance"),
+    y = paste0("PC2: ", percentVar[2], "% variance"),
+    title = "PCA, variance-stabilised counts"
+  )
+```
+
+Read this plot carefully, because it justifies the design formula. Treatment
+separates the samples along PC1 (colour), while donor differences are
+comparable in magnitude and show up on PC2 (shape). Both sources are real and
+substantial, which is precisely why `cell` belongs in the model: the paired
+design pairs each treated sample with the untreated sample from the same
+donor, and testing without it would leave the donor variance in the residual.
+
+The axis percentages do not sum to 100 because the remaining dimensions hold
+the rest of the variance.
+
+## Generalised PCA
+
+GLM-PCA extends PCA to exponential-family likelihoods and operates on raw
+counts, sidestepping normalisation altogether [@Townes2019].
+
+```{r glmpca, fig.height=4.6, fig.width=6.5}
+gpca <- glmpca(counts(dds), L = 2)
+gpca_dat <- gpca$factors
+gpca_dat$dex  <- dds$dex
+gpca_dat$cell <- dds$cell
+
+ggplot(gpca_dat, aes(dim1, dim2, colour = dex, shape = cell)) +
+  geom_point(size = 3.5, alpha = 0.9) +
+  scale_colour_manual(values = pal_dex) +
+  coord_fixed() +
+  labs(title = "Generalised PCA on raw counts")
+```
+
+## MDS
+
+Useful when you have a distance matrix but not the underlying values.
+
+```{r mds, fig.height=3.8, fig.width=10}
+mds_vst <- cbind(as.data.frame(colData(vsd)), cmdscale(sampleDistMatrix))
+mds_poi <- cbind(as.data.frame(colData(dds)), cmdscale(as.matrix(poisd$dd)))
+
+p1 <- ggplot(mds_vst, aes(`1`, `2`, colour = dex, shape = cell)) +
+  geom_point(size = 3.5) + scale_colour_manual(values = pal_dex) +
+  coord_fixed() + labs(title = "MDS, VST data", x = "dim 1", y = "dim 2")
+p2 <- ggplot(mds_poi, aes(`1`, `2`, colour = dex, shape = cell)) +
+  geom_point(size = 3.5) + scale_colour_manual(values = pal_dex) +
+  coord_fixed() + labs(title = "MDS, Poisson distance", x = "dim 1", y = "dim 2")
+
+print(p1); print(p2)
+```
+
+---
+
+# Differential expression {#de}
+
+## Running the pipeline
+
+One call does size-factor estimation, gene-wise dispersion estimation,
+dispersion shrinkage toward a fitted trend, and the generalised linear model
+fit with Wald tests [@Love2014].
+
+```{r deseq}
+dds <- DESeq(dds)
+```
+
+Always look at the dispersion fit. Gene-wise estimates (black) should scatter
+around the trend (red), with final shrunken values (blue) pulled toward it;
+high-dispersion outliers (circled) are flagged rather than shrunk. A fit that
+does not look like this is a sign something is wrong with the design or the
+data.
+
+```{r dispersions, fig.height=4.6, fig.width=6.5}
+plotDispEsts(dds, main = "Dispersion estimates")
+```
+
+## The results table
+
+With `dex` last in the design, `results()` returns the `trt` vs `untrt`
+contrast by default. Being explicit costs nothing and documents intent.
+
+```{r results}
+res <- results(dds, contrast = c("dex", "trt", "untrt"), alpha = params$fdr)
+mcols(res, use.names = TRUE)[, c("type", "description")]
+summary(res)
+```
+
+What the columns mean. `baseMean` is the average of the normalised counts
+across all samples. `log2FoldChange` is the effect size, on a log base-2
+scale: a value of 1.5 means expression is multiplied by $2^{1.5} \approx 2.83$.
+`lfcSE` is its standard error. `pvalue` comes from a Wald test of the null
+that the true log fold change is zero, and `padj` is that p-value adjusted for
+multiple testing.
+
+Plenty of genes respond, which is biologically expected: airway smooth muscle
+is a known glucocorticoid target.
+
+## Multiple testing, concretely
+
+```{r multiple-testing}
+n_tested <- sum(!is.na(res$pvalue))
+n_raw    <- sum(res$pvalue < 0.05, na.rm = TRUE)
+expected <- 0.05 * n_tested
+
+cat(sprintf(
+  "genes tested                     : %d\np < 0.05 (unadjusted)            : %d\nexpected under a global null     : %.0f\nimplied false-discovery fraction : %.0f%%\n",
+  n_tested, n_raw, expected, 100 * expected / n_raw))
+
+cat(sprintf("\npadj < %.2f                       : %d\n",
+            params$fdr, sum(res$padj < params$fdr, na.rm = TRUE)))
+```
+
+That last figure is the point of the exercise. Thresholding raw p-values at
+0.05 would leave a list whose false-positive fraction is unacceptable, so
+DESeq2 reports Benjamini–Hochberg adjusted values instead [@Benjamini1995],
+which bound the expected proportion of false discoveries among the genes
+called significant.
+
+Two ways to be stricter, and they are not equivalent. Lowering the FDR asks
+for more confidence that the effect is non-zero. Raising the log-fold-change
+threshold asks for a **larger** effect, and is tested properly rather than by
+filtering the table afterwards.
+
+```{r stricter}
+res_lfc1 <- results(dds, lfcThreshold = 1, alpha = params$fdr)
+cat(sprintf("|LFC| > 1 and padj < %.2f: %d genes\n",
+            params$fdr, sum(res_lfc1$padj < params$fdr, na.rm = TRUE)))
+```
+
+Pass `alpha` to `results()` whenever you depart from 0.1, so the independent
+filtering step (§7.1) is optimised for the threshold you actually use.
+
+`NA` in `padj` is informative, not a defect: all counts were zero, the gene
+held a count outlier, or it was removed by independent filtering.
+
+## Other contrasts
+
+```{r other-contrasts}
+resultsNames(dds)
+res_cell <- results(dds, contrast = c("cell", "N061011", "N61311"))
+head(res_cell[order(res_cell$pvalue), c("baseMean", "log2FoldChange", "padj")], 3)
+```
+
+`contrast` takes the variable, the numerator level, then the denominator.
+For interaction terms use `name` instead, drawn from `resultsNames()`.
+
+## Strongest responses
+
+```{r top-genes}
+resSig <- subset(res, padj < params$fdr)
+cat("--- strongest down-regulation ---\n")
+head(as.data.frame(resSig[order(resSig$log2FoldChange), 
+                          c("baseMean", "log2FoldChange", "padj")]), 5)
+cat("--- strongest up-regulation ---\n")
+head(as.data.frame(resSig[order(resSig$log2FoldChange, decreasing = TRUE),
+                          c("baseMean", "log2FoldChange", "padj")]), 5)
+```
+
+---
+
+# Visualising the result {#plots}
+
+## A single gene
+
+```{r counts-plot, fig.height=4.2, fig.width=9}
+topGene <- rownames(res)[which.min(res$padj)]
+
+geneCounts <- plotCounts(dds, gene = topGene,
+                         intgroup = c("dex", "cell"), returnData = TRUE)
+
+p1 <- ggplot(geneCounts, aes(dex, count, colour = cell)) +
+  geom_beeswarm(cex = 3, size = 3) +
+  scale_y_log10() +
+  scale_colour_manual(values = pal_cell) +
+  labs(title = topGene, subtitle = "normalised counts", x = NULL)
+
+p2 <- ggplot(geneCounts, aes(dex, count, colour = cell, group = cell)) +
+  geom_point(size = 3) + geom_line(linewidth = 0.6) +
+  scale_y_log10() +
+  scale_colour_manual(values = pal_cell) +
+  labs(title = topGene, subtitle = "paired within donor", x = NULL)
+
+print(p1); print(p2)
+```
+
+The second panel is the honest picture of what the test actually evaluates:
+the model accounts for the donor effect, so it is the consistency of the
+within-donor change that carries the evidence, not the raw separation of the
+two groups.
+
+## MA-plot, with and without shrinkage
+
+Before plotting effect sizes, shrink them. The `apeglm` estimator pulls noisy
+log fold changes from low-count genes toward zero while leaving genuinely
+large, well-supported effects nearly untouched [@Zhu2018].
+
+```{r ma-plot, fig.height=4.2, fig.width=10}
+resShrunk <- lfcShrink(dds, coef = "dex_trt_vs_untrt", type = "apeglm")
+resNoShr  <- results(dds, name = "dex_trt_vs_untrt")
+
+op <- par(mfrow = c(1, 2))
+plotMA(resShrunk, ylim = c(-5, 5), main = "apeglm-shrunken LFC")
+plotMA(resNoShr,  ylim = c(-5, 5), main = "unshrunken LFC")
+par(op)
+```
+
+Compare the left edge of the two panels. Without shrinkage, weakly expressed
+genes throw up large fold changes that are almost entirely noise; shrinkage
+narrows that spread without touching the strong signal on the right.
+
+```{r ma-labelled, fig.height=4.6, fig.width=6.5}
+plotMA(resShrunk, ylim = c(-5, 5), main = "Top gene highlighted")
+with(resShrunk[topGene, ], {
+  points(baseMean, log2FoldChange, col = "#DD8452", cex = 2, lwd = 2)
+  text(baseMean, log2FoldChange, topGene, pos = 2, col = "#DD8452")
+})
+```
+
+## The p-value histogram
+
+A diagnostic worth running every time: a flat distribution with a spike near
+zero is what a healthy experiment looks like. Hills in the middle or at one
+suggest a problem with the model or unmodelled structure. Exclude very low
+counts first, as they generate artefactual spikes.
+
+```{r pval-hist, fig.height=4, fig.width=6.5}
+hist(res$pvalue[res$baseMean > 1], breaks = 0:20 / 20,
+     col = "grey70", border = "white",
+     xlab = "p-value", main = "p-values, genes with mean count > 1")
+```
+
+## Clustering the most variable genes
+
+Cluster deviations from each gene's mean rather than absolute expression,
+otherwise the plot just sorts genes by how highly expressed they are.
+
+```{r gene-cluster, fig.height=5.5, fig.width=7}
+# rowVars lives in MatrixGenerics, which SummarizedExperiment already loads;
+# genefilter::rowVars is now just a thin re-export of it.
+topVarGenes <- head(order(MatrixGenerics::rowVars(assay(vsd)),
+                          decreasing = TRUE), 20)
+
+mat <- assay(vsd)[topVarGenes, ]
+mat <- mat - rowMeans(mat)
+anno <- as.data.frame(colData(vsd)[, c("cell", "dex")])
+
+pheatmap(mat, annotation_col = anno,
+         annotation_colors = list(dex = pal_dex,
+                                  cell = setNames(pal_cell, levels(vsd$cell))),
+         col = colorRampPalette(rev(brewer.pal(9, "RdBu")))(255),
+         main = "Top 20 variable genes, centred VST values")
+```
+
+Two patterns usually stand out: a block of genes separating one donor from the
+rest, and a block tracking dexamethasone.
+
+---
+
+# Filtering and weighting {#filtering}
+
+## Independent filtering
+
+Weakly expressed genes have essentially no power: Poisson noise at low counts
+swamps any biological effect. Binning by mean count makes this quantitative.
+
+```{r indep-filter, fig.height=4.2, fig.width=6.5}
+qs   <- c(0, quantile(res_lfc1$baseMean[res_lfc1$baseMean > 0], 0:6 / 6))
+bins <- cut(res_lfc1$baseMean, qs)
+levels(bins) <- paste0("~", round(signif((qs[-1] + qs[-length(qs)]) / 2, 2)))
+fracSig <- tapply(res_lfc1$pvalue, bins, function(p) mean(p < 0.05, na.rm = TRUE))
+
+barplot(fracSig, col = "#4C72B0", border = NA, las = 2,
+        xlab = "mean normalised count", ylab = "fraction of small p-values",
+        main = "Power by expression level")
+```
+
+Removing those genes is not simply tidying up. They contribute to the
+multiple-testing burden, so dropping them before the BH procedure lets more of
+the remaining genes clear the threshold: strictly more power, for free.
+DESeq2 does this automatically, choosing the threshold that maximises the
+number of genes below `alpha`.
+
+The word *independent* is the load-bearing one. Filtering is legitimate only
+because the filter statistic (mean normalised count) is independent of the
+test statistic under the null [@Bourgon2010]. Filter on something correlated
+with the p-value and the procedure is invalid.
+
+## Independent hypothesis weighting
+
+A generalisation: rather than a hard cutoff, weight hypotheses to optimise
+power [@Ignatiadis2016].
+
+```{r ihw, eval=FALSE}
+library(IHW)
+res_ihw <- results(dds, filterFun = ihw)
+```
+
+---
+
+# Annotation and export {#annotation}
+
+Ensembl identifiers are precise but unreadable. Map them to symbols and Entrez
+identifiers, stripping the version suffix first since the annotation database
+keys on the unversioned identifier.
+
+```{r annotate}
+ens <- sub("\\..*$", "", rownames(res))   # ENSG00000000003.14 -> ENSG00000000003
+
+res$symbol <- mapIds(org.Hs.eg.db, keys = ens, column = "SYMBOL",
+                     keytype = "ENSEMBL", multiVals = "first")
+res$entrez <- mapIds(org.Hs.eg.db, keys = ens, column = "ENTREZID",
+                     keytype = "ENSEMBL", multiVals = "first")
+
+resOrdered <- res[order(res$pvalue), ]
+head(as.data.frame(resOrdered[, c("symbol", "baseMean", "log2FoldChange", "padj")]), 10)
+```
+
+`multiVals = "first"` takes one mapping where several exist. That is a
+pragmatic choice, not a correct one; use `multiVals = "list"` if ambiguity
+matters for your downstream interpretation.
+
+```{r export}
+dir.create("../results", showWarnings = FALSE)
+write.csv(as.data.frame(resOrdered), "../results/de_dex_trt_vs_untrt.csv")
+saveRDS(dds, "../results/dds.rds")
+cat("written:", list.files("../results"), sep = "\n  ")
+```
+
+Writing out `dds.rds` as well as the table means the fitted object can be
+reloaded for new contrasts without refitting.
+
+## Fold changes in genomic space
+
+Because `tximeta` attached genomic coordinates, results can be requested as a
+`GRanges` and plotted along the chromosome directly.
+
+```{r gviz, fig.height=4.6, fig.width=8}
+has_gviz <- requireNamespace("Gviz", quietly = TRUE)
+
+if (has_gviz && !is.null(rowRanges(dds)) && length(seqlevels(dds)) > 0) {
+  library(Gviz)
+
+  resGR <- lfcShrink(dds, coef = "dex_trt_vs_untrt",
+                     type = "apeglm", format = "GRanges")
+  resGR$symbol <- mapIds(org.Hs.eg.db, sub("\\..*$", "", names(resGR)),
+                         "SYMBOL", "ENSEMBL")
+
+  window <- resGR[topGene] + 1e6     # 1 Mb either side of the top gene
+  strand(window) <- "*"
+  sub_gr <- resGR[resGR %over% window]
+
+  naOrDup <- is.na(sub_gr$symbol) | duplicated(sub_gr$symbol)
+  sub_gr$group <- ifelse(naOrDup, names(sub_gr), sub_gr$symbol)
+  status <- factor(ifelse(!is.na(sub_gr$padj) & sub_gr$padj < params$fdr,
+                          "sig", "notsig"))
+
+  options(ucscChromosomeNames = FALSE)
+  plotTracks(
+    list(
+      GenomeAxisTrack(),
+      DataTrack(sub_gr, data = "log2FoldChange", baseline = 0,
+                type = "h", name = "log2 fold change", strand = "+"),
+      AnnotationTrack(sub_gr, name = "gene ranges", feature = status)
+    ),
+    groupAnnotation = "group", notsig = "grey70", sig = "#DD8452"
+  )
+} else {
+  message("Gviz not installed, or the object carries no ranges - skipping.")
+}
+```
+
+---
+
+# Hidden batch effects {#batch}
+
+Suppose the donor identities had not been recorded. The donor effect would
+still be there, acting on many genes at once, and ignoring it would cost
+power and could bias the result. `sva` and `RUVSeq` recover such structure
+from the data itself [@Leek2014; @Risso2014].
+
+The honest test of these methods on this dataset is that we *do* know the
+donors, so we can check whether the recovered variables track them.
+
+## Surrogate variable analysis
+
+```{r sva, eval=params$run_batch_section, fig.height=5, fig.width=6.5}
+library(sva)
+
+dat <- counts(dds, normalized = TRUE)
+dat <- dat[rowMeans(dat) > 1, ]
+
+mod  <- model.matrix(~ dex, colData(dds))   # full model: treatment only
+mod0 <- model.matrix(~ 1,   colData(dds))   # null model: intercept only
+svseq <- svaseq(dat, mod, mod0, n.sv = 2)
+
+op <- par(mfrow = c(2, 1), mar = c(3, 5, 3, 1))
+for (i in 1:2) {
+  stripchart(svseq$sv[, i] ~ dds$cell, vertical = TRUE,
+             main = paste0("SV", i), pch = 19, col = pal_cell)
+  abline(h = 0, lty = 2)
+}
+par(op)
+```
+
+Note that `cell` is deliberately absent from both model matrices: we are
+pretending not to know it. The surrogate variables nonetheless separate the
+donors, which is the method working as intended.
+
+```{r sva-design, eval=params$run_batch_section}
+ddssva <- dds
+ddssva$SV1 <- svseq$sv[, 1]
+ddssva$SV2 <- svseq$sv[, 2]
+design(ddssva) <- ~ SV1 + SV2 + dex
+# ddssva <- DESeq(ddssva); results(ddssva)
+design(ddssva)
+```
+
+## Remove unwanted variation
+
+`RUVg` needs empirical control genes: those with no evidence of an effect in a
+first pass that ignores the batch.
+
+```{r ruv, eval=params$run_batch_section, fig.height=5, fig.width=6.5}
+library(RUVSeq)
+
+set <- newSeqExpressionSet(counts(dds))
+set <- set[rowSums(counts(set) > 5) >= 2, ]
+set <- betweenLaneNormalization(set, which = "upper")
+
+not_sig   <- rownames(res)[which(res$pvalue > 0.1)]
+empirical <- rownames(set)[rownames(set) %in% not_sig]
+set <- RUVg(set, empirical, k = 2)
+
+op <- par(mfrow = c(2, 1), mar = c(3, 5, 3, 1))
+for (i in 1:2) {
+  stripchart(pData(set)[, i] ~ dds$cell, vertical = TRUE,
+             main = paste0("W", i), pch = 19, col = pal_cell)
+  abline(h = 0, lty = 2)
+}
+par(op)
+```
+
+```{r ruv-design, eval=params$run_batch_section}
+ddsruv <- dds
+ddsruv$W1 <- set$W_1
+ddsruv$W2 <- set$W_2
+design(ddsruv) <- ~ W1 + W2 + dex
+design(ddsruv)
+```
+
+Either way, re-run `DESeq()` on the new design to re-estimate everything.
+
+---
+
+# Time course designs {#timecourse}
+
+A different question needs a different test. For a time course, the genes of
+interest are usually those whose response **differs between conditions over
+time**, which is an interaction, not a main effect. The `fission` data is a
+yeast oxidative-stress time course with and without a deletion of `atf21`
+[@Leong2014].
+
+```{r timecourse, eval=params$run_timecourse}
+library(fission)
+data("fission")
+
+ddsTC <- DESeqDataSet(fission, ~ strain + minute + strain:minute)
+ddsTC <- DESeq(ddsTC, test = "LRT", reduced = ~ strain + minute)
+resTC <- results(ddsTC)
+resTC$symbol <- mcols(ddsTC)$symbol
+
+head(as.data.frame(resTC[order(resTC$padj), c("symbol", "baseMean", "padj")]), 4)
+```
+
+The likelihood-ratio test drops the `strain:minute` term, so a small p-value
+means the strains diverged at one or more time points after time zero. A gene
+that moved identically over time in both strains gets a large p-value, which
+is the correct behaviour: it is not a strain-specific response.
+
+```{r tc-counts, eval=params$run_timecourse, fig.height=4.2, fig.width=6.5}
+fiss <- plotCounts(ddsTC, which.min(resTC$padj),
+                   intgroup = c("minute", "strain"), returnData = TRUE)
+fiss$minute <- as.numeric(as.character(fiss$minute))
+
+ggplot(fiss, aes(minute, count, colour = strain, group = strain)) +
+  geom_point(size = 2.5) +
+  stat_summary(fun = mean, geom = "line", linewidth = 0.8) +   # not fun.y
+  scale_y_log10() +
+  scale_colour_manual(values = unname(pal_dex)) +
+  labs(title = "Condition-specific time profile",
+       x = "minutes after stress", y = "normalised count")
+```
+
+Individual time points can still be tested with Wald tests:
+
+```{r tc-wald, eval=params$run_timecourse}
+res30 <- results(ddsTC, name = "strainmut.minute30", test = "Wald")
+res30[which.min(res30$padj), c("log2FoldChange", "pvalue", "padj")]
+```
+
+And the coefficients clustered to see the shapes of the responses:
+
+```{r tc-heatmap, eval=params$run_timecourse, fig.height=5.5, fig.width=7}
+betas <- coef(ddsTC)
+topGenesTC <- head(order(resTC$padj), 20)
+mat <- betas[topGenesTC, -c(1, 2)]        # drop intercept and strain main effect
+thr <- 3
+mat[mat < -thr] <- -thr
+mat[mat >  thr] <-  thr
+
+pheatmap(mat, breaks = seq(-thr, thr, length.out = 101),
+         col = colorRampPalette(rev(brewer.pal(9, "RdBu")))(100),
+         cluster_cols = FALSE,
+         main = "Log2 fold changes, 20 most significant genes")
+```
+
+These are maximum-likelihood estimates. For shrunken values use `lfcShrink()`,
+one coefficient at a time.
+
+---
+
+# Adapting this to your own data {#adapting}
+
+Four things to change, and nothing else:
+
+1. **`workflow/config.yaml`** — your run accessions or local FASTQ paths, and
+   the reference release for your organism. Keep GENCODE if you want
+   `tximeta` to resolve annotation automatically; otherwise pass
+   `skipMeta = TRUE` and supply a `tx2gene` table yourself.
+2. **`data/coldata.csv`** — one row per sample. `names` and `files` are
+   required; every other column becomes available to the design formula.
+3. **The design formula** — `~ cell + dex` encodes "test treatment,
+   controlling for donor". Replace `cell` with whatever your nuisance
+   structure is (batch, run, litter, plot, block), and if you want to ask
+   whether an effect *differs* between groups, add an interaction:
+   `~ group + treatment + group:treatment`.
+4. **`params$fdr`** and `params$lfc_threshold` in the YAML header.
+
+Then knit with your own source:
+
+```{r knit-own, eval=FALSE}
+rmarkdown::render(
+  "analysis/rnaseq-gene-pipeline.Rmd",
+  params = list(source = "quants", coldata = "../data/coldata.csv", fdr = 0.05)
+)
+```
+
+Two cautions worth repeating. Never feed in counts that have already been
+normalised for library size; the model needs raw counts and handles depth
+itself. And set the reference level of your factor of interest explicitly with
+`relevel()` rather than relying on alphabetical order, or the sign of every
+fold change may be the opposite of what you intend.
+
+---
+
+# Session information {#session}
+
+Recording this is not a formality. It is what lets you work out, a year from
+now, why a script that used to run no longer does.
+
+```{r session}
+sessionInfo()
+```
+
+# References
