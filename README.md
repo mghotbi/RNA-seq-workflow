@@ -155,28 +155,6 @@ cache if a stale result is causing trouble.
 
 ---
 
-## Publishing to GitHub Pages
-
-```bash
-make check          # verify nothing needed to publish is missing
-make publish        # commit and push
-```
-
-Then, once only: **Settings → Pages → Build and deployment → Source:
-*GitHub Actions***. The workflow builds the pkgdown site and deploys it to
-<https://mghotbi.github.io/RNA-seq-workflow/>. The first run takes 15–25
-minutes because it installs Bioconductor; later runs hit the cache.
-
-`make check` exists because of one specific failure: **GitHub's web uploader
-silently ignores directories beginning with a dot.** Upload this repository
-through the browser and `.github/workflows/pkgdown.yml` never arrives, so no
-workflow runs, Pages stays empty, and nothing reports an error. Push from a
-local clone with git, and run `make check` first.
-
-The site is a [pkgdown](https://pkgdown.r-lib.org) site: the home page is
-built from this README, *Get started* is the vignette, *Reference* is
-generated from the roxygen comments in `R/helpers.R`, and *Changelog* is
-`NEWS.md`. Navigation, search and theming come from `_pkgdown.yml`.
 
 ## References
 
