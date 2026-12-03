@@ -89,6 +89,16 @@ would cost real power, as §4.4 makes visible.
 | Reference | GENCODE human transcripts |
 | Quantifier | salmon, selective alignment, GC-bias correction |
 
+```{r workflow-figure, echo=FALSE, out.width="100%", fig.cap="**Figure 1. The full workflow, bench to result.** Panels 1--5 are the wet-lab steps described in [the bench section](#bench); panel 6 is the computational pipeline implemented from [Import](#import) onward. Created with BioRender."}
+knitr::include_graphics("../assets/figures/wet-lab-workflow.png")
+```
+
+The figure above is drawn for a wheat root experiment, which is the
+application this repository was assembled for. The worked example carried
+through the rest of the document is the `airway` dataset, because it is small,
+public and packaged -- but every step maps one-to-one onto panels 1--6, and
+[Adapting this to your own data](#adapting) sets out what to change to run your own.
+
 ```{r libraries}
 suppressPackageStartupMessages({
   # containers and import
@@ -128,6 +138,121 @@ pal_cell <- c("#55A868", "#C44E52", "#8172B3", "#937860")
 ```
 
 `r sprintf("Rendered with R %s and DESeq2 %s.", paste(R.version$major, R.version$minor, sep = "."), as.character(packageVersion("DESeq2")))`
+
+---
+
+# From tissue to reads: the bench steps {#bench}
+
+Panels 1--5 of Figure 1. None of this is executed by the pipeline, but the
+decisions made here constrain everything downstream, and a count matrix cannot
+repair a library built on degraded RNA. Each subsection ends with the sources
+worth reading before you commit to a protocol.
+
+## Sampling and preservation {#bench-sampling}
+
+Harvest, then snap-freeze in liquid nitrogen and keep the tissue frozen until
+it is in lysis buffer. Transcript abundances shift within minutes of
+excision, particularly stress-responsive genes, so thaw-refreeze cycles
+silently introduce a treatment-correlated artefact when handling order tracks
+the treatment groups. Randomise harvest order across groups, and record it.
+
+For root work specifically, decide in advance whether you are profiling the
+host alone or host and microbiome together; the two need different depletion
+chemistries and different library strategies.
+
+> **Further reading.** @CevherKeskin2025 report a wheat dehydration-shock
+> experiment with leaf and root sampling, and give a concrete account of the
+> tissue-to-transcriptome path in *Triticum aestivum*. @Sainz2024 review
+> host--microbe designs, including dual RNA-seq, where host and bacterial RNA
+> are sequenced from the same tissue.
+
+## RNA extraction {#bench-extraction}
+
+Grind frozen, extract total RNA, then remove genomic DNA with DNase. The
+DNase step is not optional for quantification: carried-over genomic DNA maps
+to exons and inflates counts unevenly across samples, and the inflation is
+not constant, so it does not cancel in a ratio.
+
+Silica-column kits lyse in guanidinium isothiocyanate, which denatures
+RNases on contact, then bind RNA to a membrane in ethanol and wash the
+impurities through. Where the DNase goes is a real choice: on-column, while
+the RNA is bound, or in solution after elution, which costs some yield.
+Roots are the awkward case, because polysaccharides and polyphenols
+co-precipitate with RNA and inhibit downstream enzymology, so a standard
+lysis buffer alone is often not enough.
+
+> **Further reading.** The PureLink RNA Mini Kit user guide [@ThermoFisher2012]
+> is a worked example of the column chemistry: guanidinium lysis, silica
+> binding, and both DNase routes -- on-column or in solution after
+> purification. For plant tissue it specifies up to 250 mg of fresh or frozen
+> material, ground under liquid nitrogen with mortar and pestle, with lysis
+> volume scaled to mass; and for tissue rich in polyphenolics or starch it
+> directs you to a dedicated plant reagent rather than the standard buffer.
+
+## RNA quality control {#bench-qc}
+
+Measure concentration *and* integrity, and treat them as separate gates.
+Automated electrophoresis gives an integrity score on a 1--10 scale: RIN on
+the Bioanalyzer, RINe on the TapeStation.
+
+A plant total-RNA trace looks different from a mammalian one, and this trips
+people up. The two dominant peaks are the cytosolic **18S** and **25S**
+rRNA, as in panel 3 of Figure 1 -- not the 18S and 28S of a mammalian sample.
+Chloroplast and mitochondrial rRNA add further peaks in green tissue.
+Software that assumes a mammalian trace can therefore report a misleadingly
+low integrity score for a perfectly good plant sample, so inspect the
+electropherogram rather than accepting the number alone.
+
+> **Further reading.** The Agilent automated-electrophoresis compendium
+> [@Agilent2024] covers the Bioanalyzer, TapeStation, Fragment Analyzer and
+> Femto Pulse systems and the metrics each reports. It recommends a RINe of
+> 8.0 or higher for RNA-seq library preparation, and describes DV200, the
+> percentage of fragments above 200 nucleotides, as the metric to use for
+> degraded or FFPE input where an integrity score is no longer meaningful.
+> @CevherKeskin2025 applied a RIN >= 8.0 threshold in the wheat study.
+
+## Library preparation {#bench-library}
+
+Two decisions matter more than the rest.
+
+**Enrichment.** Poly(A) selection with oligo(dT) beads captures
+polyadenylated mRNA and is the default for host gene expression, which is the
+route drawn in panel 4. Ribosomal depletion instead removes rRNA and retains
+non-polyadenylated transcripts, which is what you need for bacterial RNA,
+many long non-coding RNAs, and degraded input where poly(A) tails may be
+detached from the body of the transcript.
+
+**Strandedness.** Use a directional protocol. The dUTP method marks the
+second cDNA strand so it can be selectively destroyed, leaving a library in
+which read orientation reports the strand of origin. Without it you cannot
+resolve antisense transcription or assign reads unambiguously where genes
+overlap on opposite strands -- and you must then tell the quantifier that the
+library is unstranded, or the counts will be wrong.
+
+> **Further reading.** The NEB technical note for the NEBNext Ultra II
+> Directional RNA Library Prep Kit [@NEB2023] documents the poly(A)
+> enrichment workflow, the dUTP basis of its directionality, and an input
+> range of 10 ng to 1 µg of total RNA. Note that despite its file name, this
+> note covers poly(A) enrichment; NEB publishes rRNA depletion performance
+> separately. The Illumina method guide [@Illumina2025] sets out the parallel
+> decision as three named workflows -- mRNA-Seq, total RNA-Seq with Ribo-Zero
+> Plus, and targeted RNA-Seq -- with the input requirement for each.
+
+## Sequencing: depth and read length {#bench-sequencing}
+
+Depth and read length are experimental design parameters, not defaults.
+
+For differential expression of annotated genes, more biological replicates
+beat more reads per replicate once depth is adequate: the Illumina method
+guide plans mRNA-Seq around roughly 25 million reads per sample and total
+RNA-Seq around 50 million, the latter higher because non-coding and residual
+rRNA consume a share of the output [@Illumina2025]. Read length follows the
+question: 2 x 75 bp suffices for counting genes, while isoform-level work and
+anything involving novel transcripts benefits from longer paired reads.
+
+Paired-end is worth the cost for a polyploid genome such as hexaploid wheat,
+where the homoeologous A, B and D subgenomes are similar enough that
+single-end reads are frequently ambiguous between them.
 
 ---
 
@@ -210,6 +335,16 @@ changes in effective gene length across samples (differential isoform usage)
 are corrected for; the step is much faster and needs far less disk; and reads
 that map to several homologous genes are apportioned rather than discarded
 [@Soneson2015; @Robert2015; @Trapnell2013].
+
+> **Further reading.** If you would rather not maintain a quantification
+> workflow at all, `nf-core/rnaseq` is the community-curated production
+> alternative [@nfcoreRnaseq; @Ewels2020]. Its output documentation is worth
+> reading even if you never run it: it enumerates the QC artefacts a mature
+> pipeline is expected to emit -- FastQC before and after trimming, rRNA
+> contamination estimates, duplication and library-complexity metrics, strand
+> inference, coverage uniformity -- gathered into a single MultiQC report.
+> The `salmon` route used here corresponds to its `salmon/` and `star_salmon/`
+> outputs, so the two are directly comparable.
 
 ---
 
@@ -1016,6 +1151,12 @@ rmarkdown::render(
   params = list(source = "quants", coldata = "../data/coldata.csv", fdr = 0.05)
 )
 ```
+
+A fifth thing, which is not in this repository and cannot be: the bench
+decisions in [the bench section](#bench). Enrichment chemistry, strandedness and depth are
+fixed long before any code runs, and the pipeline has to be told what was
+done -- `-l A` infers strandedness from the data, but it can only infer what
+the library actually is.
 
 Two cautions worth repeating. Never feed in counts that have already been
 normalised for library size; the model needs raw counts and handles depth

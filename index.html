@@ -115,6 +115,14 @@
   td{border-bottom:1px solid var(--rule); padding:.45rem .7rem; color:var(--ink-soft)}
   td code{font-size:.83em}
 
+  figure.hero{margin:0 0 2rem; padding:0}
+  figure.hero img{width:100%; height:auto; display:block;
+    border:1px solid var(--rule); border-radius:5px; background:#fff}
+  figure.hero figcaption{
+    font-family:ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif;
+    font-size:.82rem; line-height:1.5; color:var(--ink-faint);
+    margin-top:.6rem; max-width:72ch;
+  }
   .note{
     font-size:.95rem; color:var(--ink-soft); background:var(--paper-alt);
     border-left:3px solid var(--ink-faint); border-radius:0 4px 4px 0;
@@ -162,6 +170,14 @@
 <main class="wrap">
 
   <h2>The pipeline</h2>
+
+  <figure class="hero">
+    <img src="assets/figures/wet-lab-workflow.png"
+         alt="Six-panel workflow: root sampling, RNA extraction, RNA quality control, library preparation, sequencing, and bioinformatics.">
+    <figcaption><strong>The full workflow, bench to result.</strong> Panels 1&ndash;5 are
+      the wet-lab steps; panel 6 is the computational pipeline in this repository.
+      Created with BioRender.</figcaption>
+  </figure>
 
   <div class="flow">
     <div class="step"><div class="n">01</div><div class="t">Retrieve</div>

@@ -39,6 +39,8 @@ render-own:
 
 docs: render
 	cp index.html $(DOCS)/index.html
+	mkdir -p $(DOCS)/assets/figures
+	cp assets/figures/* $(DOCS)/assets/figures/
 	touch $(DOCS)/.nojekyll
 	@echo "site ready in $(DOCS)/ - open $(DOCS)/index.html"
 

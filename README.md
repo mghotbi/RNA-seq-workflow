@@ -71,6 +71,52 @@ and re-usable:
 
 ---
 
+## The workflow figure
+
+`assets/figures/wet-lab-workflow.png` is the six-panel schematic, shown as
+Figure 1 at the top of the document and on the landing page.
+
+**Replace it before you publish or submit.** The file in this repository was
+recovered from a screenshot, so it is screen resolution and fine for the web
+but not for print. Export the original from BioRender (PNG at 300 DPI, or
+SVG) and overwrite the file in place — nothing else needs changing, since both
+the Rmd and `index.html` reference it by that path. BioRender also requires a
+"Created with BioRender.com" credit, and publication in a journal needs a
+publication licence obtained through your BioRender account; the credit line
+is already in the figure caption and the landing page.
+
+One thing to keep straight: the figure describes a **wheat root** experiment,
+while the worked example in the document is the public `airway` dataset. That
+is deliberate — the panels map one-to-one onto the sections — but if you
+repoint the figure at a different experiment, update the caption and
+[the bench section](analysis/rnaseq-gene-pipeline.Rmd) with it.
+
+## References, by section
+
+Each wet-lab subsection ends with a *Further reading* block. The sources:
+
+| Section | Source |
+|---|---|
+| Sampling, and study design in wheat | Cevher-Keskin et al. 2025, *Front. Plant Sci.*, [10.3389/fpls.2025.1649378](https://doi.org/10.3389/fpls.2025.1649378) |
+| Host–microbe and dual RNA-seq designs | Sainz et al. 2024, *Genet. Mol. Biol.*, [10.1590/1678-4685-GMB-2023-0284](https://doi.org/10.1590/1678-4685-GMB-2023-0284) |
+| RNA extraction chemistry, DNase options | Thermo Fisher, *PureLink RNA Mini Kit* user guide, MAN0000406 Rev. 14 |
+| RNA quality control, RIN/RINe, DV200 | Agilent, *Automated Electrophoresis Portfolio* application compendium, 5994-2142EN |
+| Library prep, poly(A) and dUTP strandedness | NEB, *Directional poly(A) mRNA enrichment* technical note, NEBNext Ultra II (E7760) |
+| Library options, read length, depth | Illumina, *Methods for RNA sequencing*, M-GL-00034 v2.0 |
+| Production pipeline comparison, QC outputs | [nf-core/rnaseq output docs](https://nf-co.re/rnaseq/output); Ewels et al. 2020, [10.1038/s41587-020-0439-x](https://doi.org/10.1038/s41587-020-0439-x) |
+
+All 25 entries live in `analysis/references.bib` and are rendered by citeproc,
+so the bibliography is generated, not hand-maintained.
+
+> A note on the NEB document: the URL and file name say `rrna_depletion`, but
+> the note itself is titled *Directional poly(A) mRNA enrichment* and covers
+> the poly(A) workflow; NEB publishes rRNA-depletion performance in a separate
+> note. It is cited here under its actual title, which is the right one for
+> panel 4 of the figure. If you wanted the rRNA-depletion data, that is a
+> different document.
+
+---
+
 ## Publishing to GitHub Pages
 
 Two routes. Pick one.
@@ -141,7 +187,9 @@ Two things that are easy to get wrong and expensive to notice late:
 ├── R/helpers.R                    coldata, filtering, annotation, volcano
 ├── tests/test-helpers.R           unit tests for the above
 ├── install/dependencies.R         one-shot install + readiness report
-├── assets/style.css               vignette stylesheet
+├── assets/
+│   ├── style.css                  vignette stylesheet
+│   └── figures/                   the workflow figure
 ├── index.html                     landing page for the Pages site
 ├── Makefile                       make help
 └── .github/workflows/render.yml   render + deploy
