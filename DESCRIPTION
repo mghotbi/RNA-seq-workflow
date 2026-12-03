@@ -1,0 +1,51 @@
+Package: rnaseqWorkflow
+Title: Gene-Level RNA-Seq Workflow from Raw Reads to Differential Expression
+Version: 0.1.0
+Authors@R: 
+    person("Mitra", "Ghotbi", , "mitra.ghotbi@gmail.com", role = c("aut", "cre"),
+           comment = c(ORCID = "0000-0001-9185-9993"))
+Description: An end-to-end, reproducible RNA-seq workflow at the gene level.
+    Raw reads are quantified against a reference transcriptome with salmon,
+    imported with tximeta, and tested for differential expression with DESeq2.
+    The package carries the workflow as a vignette, a Snakemake pipeline for
+    the upstream quantification, and helper functions for assembling sample
+    tables, filtering low-count genes, mapping identifiers and plotting
+    results. Built on the Bioconductor rnaseqGene workflow.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+RoxygenNote: 7.3.1
+URL: https://mghotbi.github.io/RNA-seq-workflow/, https://github.com/mghotbi/RNA-seq-workflow
+BugReports: https://github.com/mghotbi/RNA-seq-workflow/issues
+Depends: 
+    R (>= 4.3)
+Imports:
+    AnnotationDbi,
+    DESeq2,
+    ggplot2,
+    rlang,
+    SummarizedExperiment
+Suggests:
+    airway,
+    apeglm,
+    fission,
+    ggbeeswarm,
+    ggrepel,
+    glmpca,
+    Gviz,
+    hexbin,
+    IHW,
+    knitr,
+    MatrixGenerics,
+    org.Hs.eg.db,
+    pheatmap,
+    PoiClaClu,
+    RColorBrewer,
+    rmarkdown,
+    RUVSeq,
+    sva,
+    tximeta,
+    vsn
+VignetteBuilder: knitr
+biocViews: RNASeq, DifferentialExpression, GeneExpression, Transcriptomics,
+    QualityControl, Sequencing, Workflow
