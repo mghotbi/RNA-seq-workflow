@@ -8,18 +8,27 @@ if (!requireNamespace("BiocManager", quietly = TRUE)) {
 }
 
 cran <- c(
+  # rendering
   "rmarkdown", "knitr", "yaml",
-  "ggplot2", "dplyr", "pheatmap", "RColorBrewer",
-  "ggbeeswarm", "glmpca", "PoiClaClu", "magrittr", "hexbin", "viridisLite"
+  # plotting. hexbin backs geom_hex() and viridisLite backs the viridis
+  # scales; both are called indirectly, so they must be installed even
+  # though no line of the workflow names them.
+  "ggplot2", "hexbin", "viridisLite", "RColorBrewer",
+  "pheatmap", "ggbeeswarm", "ggrepel",
+  # ordination and distances
+  "glmpca", "PoiClaClu"
 )
 
 bioc <- c(
-  # containers and import
-  "SummarizedExperiment", "tximeta", "tximport",
+  # containers and import. tximport, GenomicFeatures and txdbmaker are
+  # pulled in by tximeta when it builds a TxDb from the annotation it
+  # resolves; they are listed so a failure surfaces here, not mid-render.
+  "SummarizedExperiment", "MatrixGenerics",
+  "tximeta", "tximport", "GenomicFeatures", "txdbmaker",
   # modelling
   "DESeq2", "apeglm", "vsn", "IHW",
   # annotation
-  "AnnotationDbi", "org.Hs.eg.db", "GenomicFeatures", "txdbmaker",
+  "AnnotationDbi", "org.Hs.eg.db",
   # genomic plotting
   "Gviz",
   # batch-effect removal

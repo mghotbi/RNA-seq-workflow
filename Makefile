@@ -9,7 +9,7 @@ HTML     := $(DOCS)/rnaseq-gene-pipeline.html
 SNAKE    := --configfile workflow/config.yaml --snakefile workflow/Snakefile
 JOBS     ?= 4
 
-.PHONY: help deps render render-own docs test quant dry-run clean distclean
+.PHONY: help deps render render-own docs test quant dry-run check publish clean distclean
 
 help:
 	@echo ""
@@ -18,6 +18,8 @@ help:
 	@echo "  render-own  knit it against your own salmon output (data/coldata.csv)"
 	@echo "  docs        render + assemble the GitHub Pages site in $(DOCS)/"
 	@echo "  test        run the helper unit tests"
+	@echo "  check       verify every file needed to publish is present"
+	@echo "  publish     check, then commit and push to GitHub"
 	@echo "  dry-run     show the Snakemake plan without executing it"
 	@echo "  quant       run the upstream quantification (JOBS=$(JOBS))"
 	@echo "  clean       remove knitr caches and figures"
@@ -46,6 +48,12 @@ docs: render
 
 test:
 	Rscript tests/test-helpers.R
+
+check:
+	bash publish.sh
+
+publish:
+	bash publish.sh --push
 
 dry-run:
 	snakemake -n -p $(SNAKE)
