@@ -63,7 +63,7 @@ treated and an untreated aliquot, then exposed to 1 µM dexamethasone for 18
 hours [@Himes2014]. That paired structure is the single most important fact
 about this dataset, and it drives the design formula used throughout:
 
-$$\texttt{\sim cell + dex}$$
+`~ cell + dex`
 
 The `dex` term is the effect of interest; `cell` absorbs the donor-to-donor
 differences so they do not inflate the residual variance. Ignoring `cell`
@@ -137,6 +137,90 @@ decisions made here constrain everything downstream, and a count matrix cannot
 repair a library built on degraded RNA. Each subsection ends with the sources
 worth reading before you commit to a protocol.
 
+## What each panel means {#bench-panels}
+
+The figure uses terms that are standard in sequencing and opaque outside it.
+Taken panel by panel:
+
+**1. Root sampling.** Transcription does not stop when tissue is cut. Genes
+respond to wounding, light and temperature within minutes, so the profile you
+measure drifts away from the one you meant to capture for as long as the
+tissue stays warm. Liquid nitrogen at -196 °C stops enzyme activity almost
+instantly and holds the transcriptome where it was at the moment of harvest.
+
+**2. RNA extraction.** Plant cells have walls, so they must be broken
+mechanically: the frozen tissue is ground to a powder under liquid nitrogen,
+which also keeps it from thawing. The powder goes into a lysis buffer that
+denatures the RNases which would otherwise degrade the RNA within seconds of
+release. In a phase extraction the mixture separates into two layers, drawn
+in panel 2: RNA stays in the upper **aqueous phase**, while protein and most
+DNA move to the **organic phase** and the interface between them. DNase is
+then added to destroy any genomic DNA that carried over, because fragments of
+genomic DNA map to exons and would be counted as though they were transcripts.
+
+**3. RNA quality control.** Two separate questions: how much RNA there is,
+and how intact it is. The trace in panel 3 plots fragment size against
+abundance. The two sharp peaks are ribosomal RNA, **18S** and **25S** --
+these are structural RNAs of the ribosome, not messages, and they dominate
+total RNA by mass. Intact RNA gives two clean peaks; degraded RNA gives a
+smear, because the molecules have been chopped into fragments of every
+length. Note that plants show 18S and 25S where a mammalian sample would show
+18S and 28S, which is why software tuned to mammalian traces can score a
+perfectly good plant sample badly.
+
+**4. Library preparation.** This is where the sample becomes something a
+sequencer can read, and it is the densest panel.
+
+- **mRNA** is messenger RNA: the transcribed copy of a gene that carries the
+  instructions for a protein. It is what you want to measure. It is also a
+  small fraction of total RNA, typically a few per cent, with ribosomal RNA
+  making up most of the rest.
+- **Poly(A)** is a tail of many adenine (A) bases added to the end of most
+  mature mRNAs. Ribosomal RNA does not carry one. That difference is the
+  handle the next step uses.
+- **Oligo(dT) magnetic beads** are beads coated with short stretches of
+  thymine (T) bases. Because T pairs with A, the beads bind poly(A) tails and
+  nothing much else. A magnet holds the beads against the tube wall while the
+  unbound ribosomal RNA is washed away. This is what "poly(A) selection"
+  means: not that the mRNA is purified chemically, but that it is fished out
+  by its tail.
+- **Fragmented RNA**: sequencers read short stretches, not whole molecules,
+  so the captured mRNA is cut into pieces of a few hundred bases.
+- **cDNA synthesis**: reverse transcriptase copies each RNA fragment into
+  complementary DNA. DNA is stable and can be amplified; RNA is neither.
+- **Indexed library**: short known sequences, the adapters, are attached to
+  both ends. One of them carries an **index**, a barcode unique to the
+  sample, so that many samples can be pooled in one sequencing run and sorted
+  out again afterwards. The coloured ends in panel 4 are those adapters.
+- **Check library size and concentration** confirms the fragments came out
+  the intended length and that there is enough material to sequence. A
+  library that is too short, too long or too dilute fails on the instrument.
+
+**5. Sequencing.** The **flow cell** is a glass slide carrying a lawn of
+short DNA probes. Library fragments bind to it, each is copied into a dense
+local cluster of identical molecules, and the instrument then reads the
+sequence one base at a time, imaging a fluorescent signal from every cluster
+in parallel. The output is **FASTQ**: for each read, the base sequence plus a
+per-base quality score recording how confident the instrument was in each
+call.
+
+**6. Bioinformatics.** **Read QC** removes adapter sequence and low-quality
+reads. The reads are then matched against the wheat reference -- either
+aligned to the genome, or, as in this workflow, assigned to reference
+transcripts by salmon. Counting how many fragments fall to each gene in each
+sample gives the **gene count matrix** drawn in panel 6: genes as rows,
+samples as columns. **DESeq2** then asks, gene by gene, whether the
+difference in counts between conditions is larger than the variability
+between replicates would predict. The heatmap and volcano plot summarise the
+answer.
+
+Bread wheat adds a complication at the mapping step that most organisms do
+not have. It is hexaploid, carrying three related subgenomes (A, B and D), so
+each gene usually exists as three similar copies called homoeologs. Short
+reads often match all three. Paired-end reads and a transcriptome-aware
+quantifier that distributes multi-mapping reads probabilistically, rather
+than discarding them, both help considerably.
+
 ## Sampling and preservation {#bench-sampling}
 
 Harvest, then snap-freeze in liquid nitrogen and keep the tissue frozen until
@@ -184,13 +268,11 @@ Measure concentration *and* integrity, and treat them as separate gates.
 Automated electrophoresis gives an integrity score on a 1--10 scale: RIN on
 the Bioanalyzer, RINe on the TapeStation.
 
-A plant total-RNA trace looks different from a mammalian one, and this trips
-people up. The two dominant peaks are the cytosolic **18S** and **25S**
-rRNA, as in panel 3 of Figure 1 -- not the 18S and 28S of a mammalian sample.
-Chloroplast and mitochondrial rRNA add further peaks in green tissue.
-Software that assumes a mammalian trace can therefore report a misleadingly
-low integrity score for a perfectly good plant sample, so inspect the
-electropherogram rather than accepting the number alone.
+Integrity scoring is the part to watch on plant material. The algorithms
+were built around the mammalian 18S/28S trace, and in green tissue
+chloroplast and mitochondrial rRNA add peaks of their own, so a perfectly
+good sample can score misleadingly low. Inspect the electropherogram rather
+than accepting the number alone.
 
 > **Further reading.** The Agilent automated-electrophoresis compendium
 > [@Agilent2024] covers the Bioanalyzer, TapeStation, Fragment Analyzer and
@@ -204,9 +286,8 @@ electropherogram rather than accepting the number alone.
 
 Two decisions matter more than the rest.
 
-**Enrichment.** Poly(A) selection with oligo(dT) beads captures
-polyadenylated mRNA and is the default for host gene expression, which is the
-route drawn in panel 4. Ribosomal depletion instead removes rRNA and retains
+**Enrichment.** Poly(A) selection, drawn in panel 4 and described above, is
+the default for host gene expression. Ribosomal depletion instead removes rRNA and retains
 non-polyadenylated transcripts, which is what you need for bacterial RNA,
 many long non-coding RNAs, and degraded input where poly(A) tails may be
 detached from the body of the transcript.
