@@ -18,6 +18,7 @@ PUSH=0
 required=(
   "DESCRIPTION"
   "NAMESPACE"
+  ".Rbuildignore"
   "_pkgdown.yml"
   "NEWS.md"
   "vignettes/rnaseq-workflow.Rmd"
@@ -63,6 +64,35 @@ for src in README.md vignettes/rnaseq-workflow.Rmd; do
   done
 done
 
+# Files from the pre-package layout. Unzipping the new structure over the old
+# one leaves both, and then R CMD build sees a data/ directory full of things
+# it does not expect and the site has two competing landing pages.
+stale=(analysis assets index.html .github/workflows/render.yml)
+found_stale=0
+for f in "${stale[@]}"; do
+  if [ -e "$f" ]; then
+    [ "$found_stale" -eq 0 ] && echo && echo "Leftovers from the previous layout:"
+    printf '  REMOVE   %s\n' "$f"
+    found_stale=$((found_stale + 1))
+  fi
+done
+if [ "$found_stale" -gt 0 ]; then
+  echo
+  echo "Delete these, or the package and the site will be built from a mix of"
+  echo "both layouts:"
+  echo "  git rm -r --cached analysis assets index.html .github/workflows/render.yml 2>/dev/null"
+  echo "  rm -rf analysis assets index.html .github/workflows/render.yml"
+  exit 1
+fi
+
+# Empty files are almost always an accident - a mistyped redirect or a stray
+# drag - and committing one adds noise that is awkward to explain later.
+while IFS= read -r f; do
+  echo "  EMPTY    $f  (delete it: rm '$f')"
+  found_stale=$((found_stale + 1))
+done < <(find . -maxdepth 1 -type f -empty -not -name ".*" 2>/dev/null)
+[ "$found_stale" -gt 0 ] && exit 1
+
 echo
 echo "All required files present."
 
@@ -86,6 +116,15 @@ fi
 branch=$(git rev-parse --abbrev-ref HEAD)
 echo "Pushing $branch"
 git push -u origin "$branch"
+
+default=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|^origin/||')
+if [ -n "$default" ] && [ "$branch" != "$default" ]; then
+  echo
+  echo "Note: you pushed '$branch', but this repository's default branch is"
+  echo "'$default'. The site is deployed from the default branch only, so"
+  echo "either merge into '$default' or change the default in"
+  echo "Settings -> General -> Default branch."
+fi
 
 cat <<'NEXT'
 
